@@ -13,6 +13,71 @@ from stodo_launcher import backend, gui, mod_installer, updater
 
 
 class LauncherTests(unittest.TestCase):
+    def test_server_status_uses_https_api_and_formats_online_count(self):
+        response = io.BytesIO(json.dumps({
+            "online": True,
+            "players": {"online": 27162, "max": 200000},
+        }).encode("utf-8"))
+        with patch.object(gui.urllib.request, "urlopen", return_value=response) as urlopen:
+            status = gui.query_server_status("hypixel.net")
+
+        request = urlopen.call_args.args[0]
+        self.assertEqual(
+            request.full_url,
+            "https://api.mcstatus.io/v2/status/java/hypixel.net",
+        )
+        self.assertEqual(status["players"]["online"], 27162)
+
+        launcher = object.__new__(gui.StodoLauncher)
+        launcher.server_address = "hypixel.net"
+        launcher.events = queue.Queue()
+        with patch.object(gui, "query_server_status", return_value=status):
+            launcher._check_server_status()
+
+        self.assertEqual(
+            launcher.events.get_nowait(),
+            ("server_status", "27.162 Spieler online / 200.000"),
+        )
+
+    def test_server_status_falls_back_when_primary_api_reports_offline(self):
+        primary = io.BytesIO(json.dumps({"online": False}).encode("utf-8"))
+        fallback = io.BytesIO(json.dumps({
+            "online": True,
+            "players": {"online": 42, "max": 100},
+        }).encode("utf-8"))
+        with patch.object(
+            gui.urllib.request,
+            "urlopen",
+            side_effect=[primary, fallback],
+        ) as urlopen:
+            status = gui.query_server_status("hypixel.net")
+
+        self.assertTrue(status["online"])
+        self.assertEqual(status["players"]["online"], 42)
+        self.assertEqual(
+            [call.args[0].full_url for call in urlopen.call_args_list],
+            [
+                "https://api.mcstatus.io/v2/status/java/hypixel.net",
+                "https://api.mcsrvstat.us/3/hypixel.net",
+            ],
+        )
+
+    def test_server_status_includes_online_count_with_player_names(self):
+        launcher = object.__new__(gui.StodoLauncher)
+        launcher.server_address = "hypixel.net"
+        launcher.events = queue.Queue()
+        status = {
+            "online": True,
+            "players": {"online": 42, "max": 100, "list": [{"name": "Alex"}]},
+        }
+        with patch.object(gui, "query_server_status", return_value=status):
+            launcher._check_server_status()
+
+        self.assertEqual(
+            launcher.events.get_nowait(),
+            ("server_status", "42 Spieler online: Alex"),
+        )
+
     def test_frozen_backend_uses_a_separate_pyinstaller_extraction(self):
         status_file = Path("launcher.status")
         with patch.object(gui.sys, "frozen", True, create=True):

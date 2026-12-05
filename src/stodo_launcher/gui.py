@@ -7,6 +7,7 @@ import sys
 import tempfile
 import threading
 import tkinter as tk
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from tkinter import messagebox, ttk
@@ -24,16 +25,16 @@ ROOT_DIR = (
 )
 
 COLORS = {
-    "background": "#1f1f1f",
-    "panel": "#2b2b2b",
-    "panel_light": "#383838",
-    "overlay": "#202020",
-    "accent": "#3c8527",
-    "accent_hover": "#4c9a31",
-    "accent_light": "#8bc34a",
-    "text": "#f2f2f2",
-    "muted": "#b5b5b5",
-    "line": "#4b4b4b",
+    "background": "#10131a",
+    "panel": "#171b24",
+    "panel_light": "#202633",
+    "overlay": "#171b24",
+    "accent": "#55a630",
+    "accent_hover": "#64b83b",
+    "accent_light": "#91c76a",
+    "text": "#f7f8fa",
+    "muted": "#a9b0bd",
+    "line": "#293142",
     "warning": "#f3ce68",
     "success": "#7abf54",
     "danger": "#e36c61",
@@ -89,6 +90,72 @@ def load_server_mod_entries():
 
 def mod_display_name(entry):
     return entry.project.replace("-", " ").replace("_", " ").title()
+
+
+def load_server_address():
+    local_config = ROOT_DIR / "server.json"
+    if not getattr(sys, "frozen", False) and local_config.is_file():
+        try:
+            config = json.loads(local_config.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+    else:
+        request = urllib.request.Request(
+            updater.SERVER_JSON_URL,
+            headers={"User-Agent": "StodoMcLauncher"},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=10) as response:
+                config = json.load(response)
+        except (OSError, TimeoutError, ValueError):
+            return None
+
+    address = config.get("ip") if isinstance(config, dict) else None
+    return address if isinstance(address, str) and address.strip() else None
+
+
+def query_server_status(address):
+    encoded_address = urllib.parse.quote(address.strip(), safe="")
+    status_urls = (
+        f"https://api.mcstatus.io/v2/status/java/{encoded_address}",
+        f"https://api.mcsrvstat.us/3/{encoded_address}",
+    )
+    errors = []
+    online_without_players = None
+    offline_status = None
+
+    for url in status_urls:
+        request = urllib.request.Request(
+            url,
+            headers={"User-Agent": "StodoMcLauncher", "Accept": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=8) as response:
+                payload = response.read(512 * 1024 + 1)
+            if len(payload) > 512 * 1024:
+                raise ValueError("Die Serverstatus-Antwort ist zu groß.")
+            data = json.loads(payload)
+        except (OSError, TimeoutError, ValueError) as error:
+            errors.append(error)
+            continue
+
+        if not isinstance(data, dict):
+            continue
+        players = data.get("players")
+        if data.get("online") is True:
+            if isinstance(players, dict) and isinstance(players.get("online"), int):
+                return data
+            online_without_players = online_without_players or data
+        else:
+            offline_status = data
+
+    if online_without_players is not None:
+        return online_without_players
+    if offline_status is not None:
+        return offline_status
+    if errors:
+        raise errors[-1]
+    return None
 
 
 def mod_preferences_path():
@@ -187,6 +254,10 @@ class StodoLauncher:
         with Image.open(ROOT_DIR / "background.jpg") as background:
             self._background_image = background.convert("RGB")
         self._background_photo = None
+        with Image.open(ROOT_DIR / "Stockelsdorf.png") as stockelsdorf:
+            logo = stockelsdorf.convert("RGBA")
+            logo.thumbnail((110, 44), Image.Resampling.LANCZOS)
+            self._stockelsdorf_photo = ImageTk.PhotoImage(logo, master=self.root)
         self.events = queue.Queue()
         self.process = None
         self.launching = False
@@ -194,6 +265,8 @@ class StodoLauncher:
         self.pending_update = None
         self.update_replacement_scheduled = False
         self.last_backend_status = ""
+        self.server_address = load_server_address()
+        self.server_status_label = None
         self.status_file = self._create_status_file()
         try:
             self.mod_entries = load_server_mod_entries()
@@ -224,6 +297,7 @@ class StodoLauncher:
         self.fabric_version = tk.StringVar()
         self._make_window()
         self._make_layout()
+        self.root.after_idle(self._start_server_status_check)
         self._sync_play_button()
         if self.game_running:
             self._set_status("Minecraft läuft")
@@ -277,7 +351,7 @@ class StodoLauncher:
             background=COLORS["panel_light"], foreground=COLORS["text"],
             arrowcolor=COLORS["accent_light"], bordercolor=COLORS["accent"],
             lightcolor=COLORS["accent"], darkcolor=COLORS["accent"],
-            padding=(10, 8), arrowsize=14,
+            padding=(12, 9), arrowsize=14, relief="flat",
         )
         style.map(
             "Fabric.TCombobox",
@@ -313,22 +387,19 @@ class StodoLauncher:
         self._make_footer()
 
     def _make_header(self):
-        header = tk.Frame(self.content, bg=COLORS["background"], height=68)
+        header = tk.Frame(self.content, bg=COLORS["background"], height=76)
         header.grid(row=0, column=0, sticky="ew")
         header.grid_propagate(False)
         brand = tk.Frame(header, bg=COLORS["background"])
-        brand.pack(side="left", padx=(24, 20))
-        mark = tk.Canvas(
-            brand, width=34, height=34, bg=COLORS["background"], highlightthickness=0,
-        )
-        mark.pack(side="left")
-        self._draw_cube(mark, 4, 4, 26)
+        brand.pack(side="left", padx=(28, 24))
         tk.Label(
-            brand, text="STODO", fg=COLORS["text"], bg=COLORS["background"],
-            font=("Segoe UI", 11, "bold"),
-        ).pack(side="left", padx=(10, 0))
+            brand,
+            image=self._stockelsdorf_photo,
+            bg=COLORS["background"],
+            highlightthickness=0,
+        ).pack(side="left")
         tk.Frame(header, bg=COLORS["line"], width=1, height=26).pack(
-            side="left", padx=(0, 20),
+            side="left", padx=(0, 18),
         )
         tk.Label(
             header, text="MINECRAFT: JAVA EDITION", fg=COLORS["muted"],
@@ -348,14 +419,14 @@ class StodoLauncher:
             activeforeground=COLORS["text"],
             activebackground=COLORS["panel_light"],
             relief="flat",
-            bd=3,
+            bd=0,
             cursor="hand2",
             font=("Segoe UI", 9, "bold"),
-            padx=12,
-            pady=6,
+            padx=14,
+            pady=8,
             command=self._toggle_mod_dropdown,
         )
-        self.mods_button.pack(side="right", padx=(10, 24), pady=12)
+        self.mods_button.pack(side="right", padx=(10, 28), pady=18)
         header.bind("<Configure>", self._reposition_mod_dropdown, add="+")
 
     def _initialize_mod_group_vars(self):
@@ -507,20 +578,21 @@ class StodoLauncher:
 
     def _make_home(self):
         home = tk.Frame(self.content, bg=COLORS["background"])
-        home.grid(row=1, column=0, sticky="nsew", padx=24, pady=(18, 12))
+        home.grid(row=1, column=0, sticky="nsew", padx=28, pady=(20, 14))
         home.grid_rowconfigure(1, weight=1)
         home.grid_columnconfigure(0, weight=1)
 
         intro = tk.Frame(home, bg=COLORS["background"])
-        intro.grid(row=0, column=0, sticky="ew", pady=(0, 14))
+        intro.grid(row=0, column=0, sticky="ew", pady=(0, 16))
         tk.Label(
-            intro, text="Was geht du Stricher,", fg=COLORS["muted"],
+            intro, text="SPIELER ONLINE", fg=COLORS["accent_light"],
             bg=COLORS["background"], font=("Segoe UI", 10),
         ).pack(anchor="w")
-        tk.Label(
-            intro, text="Wilkommen im privaten Stodo Launcher", fg=COLORS["text"],
-            bg=COLORS["background"], font=("Segoe UI", 20, "bold"),
-        ).pack(anchor="w", pady=(1, 0))
+        self.server_status_label = tk.Label(
+            intro, text="Spieler werden geladen ...", fg=COLORS["text"],
+            bg=COLORS["background"], font=("Segoe UI", 21, "bold"),
+        )
+        self.server_status_label.pack(anchor="w", pady=(3, 0))
 
         cards = tk.Frame(home, bg=COLORS["background"])
         cards.grid(row=1, column=0, sticky="nsew")
@@ -543,35 +615,35 @@ class StodoLauncher:
         )
         self.scene.create_window(28, 27, window=self.hero_copy, anchor="nw", tags="copy")
         copy_header = tk.Frame(self.hero_copy, bg=COLORS["overlay"])
-        copy_header.pack(anchor="w", padx=18, pady=(15, 0))
+        copy_header.pack(anchor="w", padx=20, pady=(16, 0))
         tk.Frame(
-            copy_header, bg=COLORS["accent"], width=3, height=14,
+            copy_header, bg=COLORS["accent"], width=3, height=16,
         ).pack(side="left", padx=(0, 8))
         tk.Label(
             copy_header, text="SERVER MODPACK", fg=COLORS["accent_light"],
             bg=COLORS["overlay"], font=("Segoe UI", 9, "bold"),
         ).pack(side="left")
         tk.Label(
-            self.hero_copy, text="Es ist nur möglich\nmit den festgelegten Mods\nzu spielen.",
+            self.hero_copy, text="Die mods sind nicht selber wählbar,\nsondern werden vom Server vorgegeben.",
             fg=COLORS["text"], bg=COLORS["overlay"], justify="left",
-            font=("Segoe UI", 17, "bold"),
-        ).pack(anchor="w", padx=18, pady=(9, 16))
+            font=("Segoe UI", 18, "bold"),
+        ).pack(anchor="w", padx=20, pady=(12, 18))
 
-        controls = tk.Frame(self.hero, bg=COLORS["panel"], height=94)
+        controls = tk.Frame(self.hero, bg=COLORS["panel"], height=104)
         controls.grid(row=1, column=0, sticky="ew")
         controls.grid_propagate(False)
         game_info = tk.Frame(controls, bg=COLORS["panel"])
-        game_info.pack(side="left", fill="y", padx=18, pady=15)
+        game_info.pack(side="left", fill="y", padx=20, pady=18)
         tk.Label(
             game_info, text="MINECRAFT", fg=COLORS["text"],
-            bg=COLORS["panel"], font=("Segoe UI", 10, "bold"),
+            bg=COLORS["panel"], font=("Segoe UI", 11, "bold"),
         ).pack(anchor="w")
         tk.Label(
-            game_info, text="Java Edition  •  Fabric", fg=COLORS["muted"],
-            bg=COLORS["panel"], font=("Segoe UI", 9),
-        ).pack(anchor="w", pady=(4, 0))
+            game_info, text="Java Edition  ·  Fabric", fg=COLORS["muted"],
+            bg=COLORS["panel"], font=("Segoe UI", 10),
+        ).pack(anchor="w", pady=(5, 0))
         picker = tk.Frame(controls, bg=COLORS["panel"])
-        picker.pack(side="left", fill="y", pady=15)
+        picker.pack(side="left", fill="y", pady=17)
         tk.Label(
             picker, text="FABRIC VERSION", fg=COLORS["muted"],
             bg=COLORS["panel"], font=("Segoe UI", 8, "bold"),
@@ -594,20 +666,20 @@ class StodoLauncher:
         self._button(
             picker, "↻", self._refresh_fabric_versions,
             bg=COLORS["panel_light"], hover=COLORS["line"], width=3,
-            height=35, font=("Segoe UI", 11, "bold"),
-        ).pack(side="left", padx=(6, 0), fill="y")
+            height=39, font=("Segoe UI", 11, "bold"),
+        ).pack(side="left", padx=(8, 0), fill="y")
         self.play_button = self._button(
-            controls, "▶   PLAY", self._launch, bg=COLORS["accent"],
-            hover=COLORS["accent_hover"], height=52, width=20,
-            font=("Segoe UI", 13, "bold"),
+            controls, "▶   SPIELEN", self._launch, bg=COLORS["accent"],
+            hover=COLORS["accent_hover"], height=56, width=18,
+            font=("Segoe UI", 12, "bold"),
         )
-        self.play_button.pack(side="right", padx=18, pady=18)
+        self.play_button.pack(side="right", padx=20, pady=20)
         if not self.fabric_versions:
             self.play_button.configure(state="disabled")
             self.state = "Fabric installieren, um zu spielen"
 
     def _make_footer(self):
-        footer = tk.Frame(self.content, bg=COLORS["background"], height=45)
+        footer = tk.Frame(self.content, bg=COLORS["background"], height=48)
         footer.grid(row=2, column=0, sticky="ew")
         footer.grid_propagate(False)
         tk.Frame(footer, bg=COLORS["line"], height=1).pack(fill="x")
@@ -640,10 +712,10 @@ class StodoLauncher:
         button = tk.Button(
             parent, text=text, command=command, bg=bg, fg=fg,
             activebackground=hover, activeforeground=fg,
-            relief="raised", bd=4, overrelief="raised", cursor="hand2", height=1,
+            relief="flat", bd=0, cursor="hand2", height=1,
             font=font, padx=14, pady=max(2, int((height - 30) / 2)),
-            highlightthickness=2, highlightbackground=COLORS["overlay"],
-            highlightcolor=COLORS["overlay"],
+            highlightthickness=1, highlightbackground=COLORS["line"],
+            highlightcolor=COLORS["line"],
         )
         if width:
             button.configure(width=width)
@@ -658,18 +730,6 @@ class StodoLauncher:
         button.bind("<Enter>", on_enter)
         button.bind("<Leave>", on_leave)
         return button
-
-    def _draw_cube(self, canvas, x, y, size):
-        mid = size / 2
-        top = (x + mid, y, x + size, y + mid / 2, x + mid, y + mid, x, y + mid / 2)
-        left = (x, y + mid / 2, x + mid, y + mid, x + mid, y + size, x, y + size - mid / 2)
-        right = (
-            x + mid, y + mid, x + size, y + mid / 2,
-            x + size, y + size - mid / 2, x + mid, y + size,
-        )
-        canvas.create_polygon(top, fill=COLORS["accent_light"], outline="")
-        canvas.create_polygon(left, fill=COLORS["accent_hover"], outline="")
-        canvas.create_polygon(right, fill=COLORS["accent"], outline="")
 
     def _draw_background(self, event):
         canvas = event.widget
@@ -851,6 +911,61 @@ class StodoLauncher:
 
     def _start_update_check(self):
         threading.Thread(target=self._check_for_update, daemon=True).start()
+
+    def _start_server_status_check(self):
+        if not self.server_address:
+            self._set_server_status("Serveradresse nicht verfügbar")
+            return
+        threading.Thread(target=self._check_server_status, daemon=True).start()
+        self.root.after(30000, self._start_server_status_check)
+
+    def _check_server_status(self):
+        try:
+            status = query_server_status(self.server_address)
+        except (OSError, ConnectionError, TimeoutError, ValueError, json.JSONDecodeError):
+            status = None
+
+        if not isinstance(status, dict):
+            self.events.put(("server_status", "Server aktuell nicht erreichbar"))
+            return
+
+        if status.get("online") is False:
+            self.events.put(("server_status", "Server derzeit offline"))
+            return
+
+        players = status.get("players")
+        if not isinstance(players, dict):
+            self.events.put(("server_status", "Spielerstatus nicht verfügbar"))
+            return
+
+        online = players.get("online")
+        maximum = players.get("max")
+        listed_players = players.get("list", players.get("sample", []))
+        names = []
+        if isinstance(listed_players, list):
+            for player in listed_players:
+                if isinstance(player, str):
+                    names.append(player)
+                elif isinstance(player, dict) and isinstance(player.get("name"), str):
+                    names.append(player["name"])
+
+        if names:
+            count = online if isinstance(online, int) else len(names)
+            text = f"{count:,}".replace(",", ".") + " Spieler online: "
+            text += ", ".join(names[:6])
+            if len(names) > 6:
+                text += " ..."
+        elif isinstance(online, int):
+            text = f"{online:,}".replace(",", ".") + " Spieler online"
+            if isinstance(maximum, int):
+                text += f" / {maximum:,}".replace(",", ".")
+        else:
+            text = "Spielerstatus nicht verfügbar"
+        self.events.put(("server_status", text))
+
+    def _set_server_status(self, text):
+        if self.server_status_label is not None:
+            self.server_status_label.configure(text=text)
 
     def _check_for_update(self):
         try:
@@ -1053,17 +1168,19 @@ class StodoLauncher:
                     )
                 else:
                     self._set_status("Update wird vorbereitet ...", COLORS["warning"])
+            elif kind == "server_status":
+                self._set_server_status(value)
 
         self._read_backend_status()
         self._refresh_game_state()
         self._apply_pending_update()
         self.root.after(350, self._poll)
 
-def run(current_version):
+def run(current_version, uninstall=False):
     app_root = tk.Tk()
     app_root.withdraw()
     try:
-        installation = shortcuts.prepare_installation()
+        installation = shortcuts.prepare_installation(current_version)
     except shortcuts.ShortcutError as error:
         messagebox.showerror("Stodo Mc Launcher", str(error), parent=app_root)
         app_root.destroy()
@@ -1087,6 +1204,8 @@ def run(current_version):
         app_root.destroy()
         return
 
-    StodoLauncher(app_root, current_version)
+    launcher = StodoLauncher(app_root, current_version)
     app_root.deiconify()
+    if uninstall:
+        app_root.after_idle(launcher._uninstall_launcher)
     app_root.mainloop()

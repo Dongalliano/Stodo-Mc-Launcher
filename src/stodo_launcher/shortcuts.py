@@ -8,6 +8,9 @@ from pathlib import Path
 
 APP_NAME = "Stodo Mc Launcher"
 EXE_NAME = "StodoMcLauncher.exe"
+UNINSTALL_REGISTRY_KEY = (
+    r"Software\Microsoft\Windows\CurrentVersion\Uninstall\StodoMcLauncher"
+)
 
 
 class ShortcutError(RuntimeError):
@@ -162,7 +165,8 @@ try {
         $InstallDirectory,
         $DataDirectory,
         (Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Stodo Mc Launcher.lnk'),
-        (Join-Path ([Environment]::GetFolderPath('Programs')) 'Stodo Mc Launcher.lnk')
+        (Join-Path ([Environment]::GetFolderPath('Programs')) 'Stodo Mc Launcher.lnk'),
+        'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\StodoMcLauncher'
     )
     $failures = @()
     foreach ($target in $targets) {
@@ -293,6 +297,39 @@ def create_shortcuts(target: Path) -> None:
     _run_powershell(_CREATE_SHORTCUTS_SCRIPT, environment)
 
 
+def register_uninstall_entry(target: Path, version: str) -> None:
+    import winreg
+
+    executable = str(target.resolve())
+    values = {
+        "DisplayName": APP_NAME,
+        "DisplayVersion": version,
+        "Publisher": "Stockelsdorf",
+        "InstallLocation": str(target.resolve().parent),
+        "UninstallString": subprocess.list2cmdline([executable, "--uninstall"]),
+        "DisplayIcon": f"{executable},0",
+    }
+
+    try:
+        key = winreg.CreateKeyEx(
+            winreg.HKEY_CURRENT_USER,
+            UNINSTALL_REGISTRY_KEY,
+            0,
+            winreg.KEY_SET_VALUE,
+        )
+        try:
+            for name, value in values.items():
+                winreg.SetValueEx(key, name, 0, winreg.REG_SZ, value)
+            for name in ("NoModify", "NoRepair"):
+                winreg.SetValueEx(key, name, 0, winreg.REG_DWORD, 1)
+        finally:
+            winreg.CloseKey(key)
+    except OSError as error:
+        raise ShortcutError(
+            f"Der Launcher konnte nicht in der Windows-Programmliste registriert werden: {error}"
+        ) from error
+
+
 def _install_with_elevation(target: Path) -> None:
     environment = os.environ.copy()
     environment["STODO_LAUNCHER_INSTALL_SOURCE"] = str(Path(sys.executable).resolve())
@@ -337,7 +374,7 @@ def schedule_install_completion(source: Path, installed_executable: Path) -> Non
         ) from error
 
 
-def prepare_installation() -> tuple[Path, bool] | None:
+def prepare_installation(version: str = "1.0.0") -> tuple[Path, bool] | None:
     if os.name != "nt" or not getattr(sys, "frozen", False):
         return None
 
@@ -345,12 +382,14 @@ def prepare_installation() -> tuple[Path, bool] | None:
     current_executable = Path(sys.executable)
     if _same_path(current_executable, target):
         create_shortcuts(target)
+        register_uninstall_entry(target, version)
         return None
 
     newly_installed = not target.is_file()
     if newly_installed:
         _install_with_elevation(target)
     create_shortcuts(target)
+    register_uninstall_entry(target, version)
     return target, newly_installed
 
 

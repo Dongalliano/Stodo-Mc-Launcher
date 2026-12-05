@@ -1,4 +1,5 @@
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -8,6 +9,38 @@ from stodo_launcher import gui, shortcuts
 
 
 class ShortcutTests(unittest.TestCase):
+    def test_register_uninstall_entry_writes_control_panel_metadata(self):
+        registry = Mock()
+        registry.HKEY_CURRENT_USER = object()
+        registry.KEY_SET_VALUE = 2
+        registry.REG_SZ = 1
+        registry.REG_DWORD = 4
+        registry.CreateKeyEx.return_value = "uninstall-key"
+
+        with tempfile.TemporaryDirectory() as temp_dir, patch.dict(
+            sys.modules, {"winreg": registry},
+        ):
+            executable = Path(temp_dir) / shortcuts.APP_NAME / shortcuts.EXE_NAME
+            shortcuts.register_uninstall_entry(executable, "1.2.3")
+
+        registry.CreateKeyEx.assert_called_once_with(
+            registry.HKEY_CURRENT_USER,
+            shortcuts.UNINSTALL_REGISTRY_KEY,
+            0,
+            registry.KEY_SET_VALUE,
+        )
+        values = {
+            call.args[1]: call.args[4]
+            for call in registry.SetValueEx.call_args_list
+        }
+        self.assertEqual(values["DisplayName"], shortcuts.APP_NAME)
+        self.assertEqual(values["DisplayVersion"], "1.2.3")
+        self.assertEqual(values["InstallLocation"], str(executable.parent.resolve()))
+        self.assertTrue(values["UninstallString"].endswith(" --uninstall"))
+        self.assertEqual(values["NoModify"], 1)
+        self.assertEqual(values["NoRepair"], 1)
+        registry.CloseKey.assert_called_once_with("uninstall-key")
+
     def test_create_shortcuts_targets_the_installed_executable(self):
         with patch.object(shortcuts.shutil, "which", return_value="powershell.exe"), patch.object(
             shortcuts.subprocess, "run", return_value=subprocess.CompletedProcess([], 0),
@@ -116,6 +149,10 @@ class ShortcutTests(unittest.TestCase):
                 self.assertIn("Remove-Item -LiteralPath $target -Recurse -Force", script)
                 self.assertIn("GetFolderPath('DesktopDirectory')", script)
                 self.assertIn("GetFolderPath('Programs')", script)
+                self.assertIn(
+                    r"HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\StodoMcLauncher",
+                    script,
+                )
                 self.assertEqual(
                     command[command.index("-InstallDirectory") + 1],
                     str(executable.parent),
@@ -180,12 +217,15 @@ class ShortcutTests(unittest.TestCase):
                 shortcuts, "installation_path", return_value=target,
             ), patch.object(shortcuts, "_install_with_elevation") as install, patch.object(
                 shortcuts, "create_shortcuts",
-            ) as create:
-                result = shortcuts.prepare_installation()
+            ) as create, patch.object(
+                shortcuts, "register_uninstall_entry",
+            ) as register:
+                result = shortcuts.prepare_installation("1.2.3")
 
         self.assertEqual(result, (target, True))
         install.assert_called_once_with(target)
         create.assert_called_once_with(target)
+        register.assert_called_once_with(target, "1.2.3")
 
     def test_prepare_installation_uses_existing_program_files_copy(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -203,12 +243,15 @@ class ShortcutTests(unittest.TestCase):
                 shortcuts, "installation_path", return_value=target,
             ), patch.object(shortcuts, "_install_with_elevation") as install, patch.object(
                 shortcuts, "create_shortcuts",
-            ) as create:
+            ) as create, patch.object(
+                shortcuts, "register_uninstall_entry",
+            ) as register:
                 result = shortcuts.prepare_installation()
 
         self.assertEqual(result, (target, False))
         install.assert_not_called()
         create.assert_called_once_with(target)
+        register.assert_called_once_with(target, "1.0.0")
 
     def test_installed_launcher_only_refreshes_its_shortcuts(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -219,11 +262,14 @@ class ShortcutTests(unittest.TestCase):
                 shortcuts.sys, "executable", str(target),
             ), patch.object(
                 shortcuts, "installation_path", return_value=target,
-            ), patch.object(shortcuts, "create_shortcuts") as create:
+            ), patch.object(shortcuts, "create_shortcuts") as create, patch.object(
+                shortcuts, "register_uninstall_entry",
+            ) as register:
                 result = shortcuts.prepare_installation()
 
         self.assertIsNone(result)
         create.assert_called_once_with(target)
+        register.assert_called_once_with(target, "1.0.0")
 
     def test_install_handoff_schedules_completion_before_closing_old_launcher(self):
         executable = Path("Program Files") / shortcuts.APP_NAME / shortcuts.EXE_NAME
@@ -250,6 +296,19 @@ class ShortcutTests(unittest.TestCase):
         root.withdraw.assert_called_once_with()
         root.destroy.assert_called_once_with()
         launcher.assert_not_called()
+
+    def test_control_panel_uninstall_opens_confirmation_flow(self):
+        root = Mock()
+        launcher = Mock()
+        with patch.object(gui.tk, "Tk", return_value=root), patch.object(
+            gui.shortcuts, "prepare_installation", return_value=None,
+        ), patch.object(
+            gui, "StodoLauncher", return_value=launcher,
+        ):
+            gui.run("1.0.4", uninstall=True)
+
+        root.after_idle.assert_called_once_with(launcher._uninstall_launcher)
+        root.mainloop.assert_called_once_with()
 
     def test_uninstall_cancel_keeps_launcher_open(self):
         launcher = gui.StodoLauncher.__new__(gui.StodoLauncher)

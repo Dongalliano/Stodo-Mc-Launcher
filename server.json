@@ -2,6 +2,7 @@
     "version": "1.0.4",
     "ip": "hypixel.net",
     "mods": [
+        "X https://modrinth.com/mod/xaeros-minimap",
         "C https://modrinth.com/mod/clientsort",
         "S https://modrinth.com/mod/sound-physics-remastered",
         "W https://modrinth.com/mod/wwaypoints",
@@ -14,6 +15,7 @@
         "https://modrinth.com/mod/entityculling",
         "https://modrinth.com/mod/ferrite-core",
         "https://modrinth.com/mod/modmenu",
-        "X https://modrinth.com/mod/xaeros-minimap"
+        "https://modrinth.com/mod/visuality",
+        "https://modrinth.com/mod/menu-button-replace"
     ]
 }

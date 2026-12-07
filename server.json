@@ -1,6 +1,6 @@
 {
     "version": "1.0.4",
-    "ip": "hypixel.net",
+    "ip": "87.150.184.158:25565",
     "mods": [
         "X https://modrinth.com/mod/xaeros-minimap",
         "C https://modrinth.com/mod/clientsort",

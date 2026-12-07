@@ -9,6 +9,7 @@ import threading
 import tkinter as tk
 import urllib.parse
 import urllib.request
+import webbrowser
 from pathlib import Path
 from tkinter import messagebox, ttk
 
@@ -258,6 +259,10 @@ class StodoLauncher:
             logo = stockelsdorf.convert("RGBA")
             logo.thumbnail((110, 44), Image.Resampling.LANCZOS)
             self._stockelsdorf_photo = ImageTk.PhotoImage(logo, master=self.root)
+        with Image.open(ROOT_DIR / "link.ico") as link_icon:
+            link_image = link_icon.convert("RGBA")
+            link_image.thumbnail((18, 18), Image.Resampling.LANCZOS)
+            self._modrinth_link_photo = ImageTk.PhotoImage(link_image, master=self.root)
         self.events = queue.Queue()
         self.process = None
         self.launching = False
@@ -536,9 +541,11 @@ class StodoLauncher:
 
             for entry in visible_entries:
                 display_name = mod_display_name(entry)
+                row = tk.Frame(panel, bg=COLORS["panel"])
+                row.pack(fill="x")
                 if entry.optional_group is None:
                     tk.Label(
-                        panel,
+                        row,
                         text=display_name,
                         fg=COLORS["muted"],
                         bg=COLORS["panel"],
@@ -546,35 +553,66 @@ class StodoLauncher:
                         anchor="w",
                         padx=12,
                         pady=6,
-                    ).pack(fill="x")
-                    continue
+                    ).pack(side="left", fill="x", expand=True)
+                else:
+                    variable = self.mod_group_vars.get(entry.optional_group)
+                    if variable is None:
+                        disabled = any(
+                            candidate.optional_group == entry.optional_group
+                            and candidate.project in getattr(self, "disabled_mods", set())
+                            for candidate in self.mod_entries
+                        )
+                        variable = tk.BooleanVar(master=self.root, value=not disabled)
+                        self.mod_group_vars[entry.optional_group] = variable
+                    tk.Checkbutton(
+                        row,
+                        text=display_name,
+                        variable=variable,
+                        command=self._save_mod_preferences,
+                        fg=COLORS["text"],
+                        bg=COLORS["panel"],
+                        activeforeground=COLORS["text"],
+                        activebackground=COLORS["panel_light"],
+                        selectcolor=COLORS["panel_light"],
+                        relief="flat",
+                        anchor="w",
+                        cursor="hand2",
+                        font=("Segoe UI", 10),
+                        padx=12,
+                        pady=6,
+                    ).pack(side="left", fill="x", expand=True)
 
-                variable = self.mod_group_vars.get(entry.optional_group)
-                if variable is None:
-                    disabled = any(
-                        candidate.optional_group == entry.optional_group
-                        and candidate.project in getattr(self, "disabled_mods", set())
-                        for candidate in self.mod_entries
-                    )
-                    variable = tk.BooleanVar(master=self.root, value=not disabled)
-                    self.mod_group_vars[entry.optional_group] = variable
-                tk.Checkbutton(
-                    panel,
-                    text=display_name,
-                    variable=variable,
-                    command=self._save_mod_preferences,
+                tk.Button(
+                    row,
+                    image=self._modrinth_link_photo,
+                    command=lambda project=entry.project: self._open_modrinth_project(project),
                     fg=COLORS["text"],
                     bg=COLORS["panel"],
-                    activeforeground=COLORS["text"],
                     activebackground=COLORS["panel_light"],
-                    selectcolor=COLORS["panel_light"],
                     relief="flat",
-                    anchor="w",
+                    bd=0,
                     cursor="hand2",
-                    font=("Segoe UI", 10),
-                    padx=12,
-                    pady=6,
-                ).pack(fill="x")
+                    padx=8,
+                    pady=4,
+                ).pack(side="right", padx=(4, 8), pady=2)
+
+    def _open_modrinth_project(self, project):
+        url = f"https://modrinth.com/mod/{urllib.parse.quote(project, safe='')}"
+        try:
+            opened = webbrowser.open(url)
+        except OSError as error:
+            messagebox.showerror(
+                "Modrinth konnte nicht geöffnet werden",
+                str(error),
+                parent=self.root,
+            )
+            return
+        if not opened:
+            messagebox.showerror(
+                "Modrinth konnte nicht geöffnet werden",
+                "Es wurde kein Browser zum Öffnen des Modrinth-Links gefunden.",
+                parent=self.root,
+            )
 
     def _make_home(self):
         home = tk.Frame(self.content, bg=COLORS["background"])
@@ -951,12 +989,12 @@ class StodoLauncher:
 
         if names:
             count = online if isinstance(online, int) else len(names)
-            text = f"{count:,}".replace(",", ".") + " Spieler online: "
+            text = f"{count:,}".replace(",", ".")
             text += ", ".join(names[:6])
             if len(names) > 6:
                 text += " ..."
         elif isinstance(online, int):
-            text = f"{online:,}".replace(",", ".") + " Spieler online"
+            text = f"{online:,}".replace(",", ".")
             if isinstance(maximum, int):
                 text += f" / {maximum:,}".replace(",", ".")
         else:

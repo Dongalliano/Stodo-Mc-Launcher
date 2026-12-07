@@ -452,12 +452,15 @@ class LauncherTests(unittest.TestCase):
             "https://modrinth.com/mod/lithium",
         ])
         launcher.mod_group_vars = {}
+        launcher._modrinth_link_photo = object()
 
         with patch.object(gui.tk, "Label", return_value=Mock()) as label, patch.object(
             gui.tk, "Frame", return_value=Mock(),
         ), patch.object(
             gui.tk, "Checkbutton", return_value=Mock(),
         ) as checkbutton, patch.object(
+            gui.tk, "Button", return_value=Mock(),
+        ), patch.object(
             gui.tk, "BooleanVar", return_value=Mock(),
         ):
             launcher._populate_mod_dropdown(Mock())
@@ -472,6 +475,42 @@ class LauncherTests(unittest.TestCase):
             for call in label.call_args_list
         ))
 
+    def test_mod_dropdown_links_visible_mods_to_their_modrinth_pages(self):
+        launcher = gui.StodoLauncher.__new__(gui.StodoLauncher)
+        launcher.root = Mock()
+        launcher.mod_config_error = None
+        launcher.mod_entries = mod_installer.parse_entries([
+            "V https://modrinth.com/mod/voxy",
+            "V1 https://modrinth.com/mod/voxy-worldgen",
+            "https://modrinth.com/mod/lithium",
+        ])
+        launcher.mod_group_vars = {}
+        launcher._modrinth_link_photo = object()
+
+        with patch.object(gui.tk, "Label", return_value=Mock()), patch.object(
+            gui.tk, "Frame", return_value=Mock(),
+        ), patch.object(
+            gui.tk, "Checkbutton", return_value=Mock(),
+        ), patch.object(
+            gui.tk, "Button", return_value=Mock(),
+        ) as button, patch.object(
+            gui.tk, "BooleanVar", return_value=Mock(),
+        ), patch.object(gui.webbrowser, "open", return_value=True) as open_url:
+            launcher._populate_mod_dropdown(Mock())
+
+            self.assertEqual(button.call_count, 2)
+            for call in button.call_args_list:
+                self.assertIs(call.kwargs["image"], launcher._modrinth_link_photo)
+                call.kwargs["command"]()
+
+        self.assertEqual(
+            [call.args[0] for call in open_url.call_args_list],
+            [
+                "https://modrinth.com/mod/voxy",
+                "https://modrinth.com/mod/lithium",
+            ],
+        )
+
     def test_mod_checkbox_does_not_close_dropdown(self):
         launcher = gui.StodoLauncher.__new__(gui.StodoLauncher)
         launcher.root = Mock()
@@ -480,6 +519,7 @@ class LauncherTests(unittest.TestCase):
             "V https://modrinth.com/mod/voxy",
         ])
         launcher.mod_group_vars = {}
+        launcher._modrinth_link_photo = object()
         popup = Mock()
 
         with patch.object(gui.tk, "Label", return_value=Mock()), patch.object(
@@ -487,6 +527,8 @@ class LauncherTests(unittest.TestCase):
         ), patch.object(
             gui.tk, "Checkbutton", return_value=Mock(),
         ) as checkbutton, patch.object(
+            gui.tk, "Button", return_value=Mock(),
+        ), patch.object(
             gui.tk, "BooleanVar", return_value=Mock(),
         ):
             launcher._populate_mod_dropdown(Mock())

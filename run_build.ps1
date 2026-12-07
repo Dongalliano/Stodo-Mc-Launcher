@@ -13,6 +13,7 @@ $SourceDir = Join-Path $Root "src"
 $JsDir    = Join-Path $Root "src\js"
 $BackgroundImage = Join-Path $Root "background.jpg"
 $StockelsdorfImage = Join-Path $Root "Stockelsdorf.png"
+$ModrinthLinkIcon = Join-Path $Root "link.ico"
 $PackageDir = Join-Path $SourceDir "stodo_launcher"
 $ZipPath  = Join-Path $Root "$ExeName.zip"
 $IconPng  = Join-Path $Root "launcher_icon.png"
@@ -41,6 +42,7 @@ $required = @(
     (Join-Path $PackageDir "updater.py"),
     $BackgroundImage,
     $StockelsdorfImage,
+    $ModrinthLinkIcon,
     (Join-Path $JsDir "login.js"),
     (Join-Path $JsDir "package.json"),
     (Join-Path $JsDir "package-lock.json")
@@ -111,6 +113,7 @@ canvas.save(dst, format="ICO", sizes=[(256, 256), (128, 128), (64, 64), (48, 48)
         "--add-data", "$(Join-Path $JsDir 'package-lock.json');src/js",
         "--add-data", "$BackgroundImage;.",
         "--add-data", "$StockelsdorfImage;.",
+        "--add-data", "$ModrinthLinkIcon;.",
         "--hidden-import", "stodo_launcher.backend",
         "--hidden-import", "stodo_launcher.mod_installer",
         "--collect-all", "minecraft_launcher_lib"

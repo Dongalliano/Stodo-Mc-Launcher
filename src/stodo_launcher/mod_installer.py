@@ -25,11 +25,11 @@ USER_AGENT = "StodoMcLauncher-mod-installer/1.0"
 
 URL_RE = re.compile(
     r"^https?://(?:www\.)?modrinth\.com/(?:mod|plugin)/"
-    r"([^/\s?#]+)(?:/version/([^/\s?#]+))?(?:[?#].*)?$",
+    r"([^/\s?#]+)(?:/version/([^/\s?#]+)|/versions)?(?:[?#].*)?$",
     re.IGNORECASE,
 )
 SLUG_RE = re.compile(r"^[A-Za-z0-9_\-]+$")
-OPTIONAL_PREFIX_RE = re.compile(r"^([A-Z]+)(\d*)$")
+OPTIONAL_PREFIX_RE = re.compile(r"^(-?)([A-Z]+)(\d*)$")
 
 
 @dataclass(frozen=True)
@@ -38,6 +38,7 @@ class ModEntry:
     pinned_version: str | None
     optional_group: str | None
     addon_for: str | None
+    default_enabled: bool = True
 
 
 def parse_entries(lines):
@@ -52,14 +53,17 @@ def parse_entries(lines):
 
         optional_group = None
         addon_for = None
+        default_enabled = True
         prefix_parts = line.split(None, 1)
         if len(prefix_parts) == 2:
             prefix = OPTIONAL_PREFIX_RE.fullmatch(prefix_parts[0])
             candidate_url = prefix_parts[1].split(None, 1)[0]
             if prefix and URL_RE.match(candidate_url):
-                group, addon_number = prefix.groups()
+                disabled_prefix, group, addon_number = prefix.groups()
+                default_enabled = not disabled_prefix
                 if addon_number:
                     addon_for = group
+                    optional_group = group + addon_number
                 else:
                     optional_group = group
                 line = prefix_parts[1]
@@ -85,13 +89,23 @@ def parse_entries(lines):
         if slug in seen:
             continue
         seen.add(slug)
-        entries.append(ModEntry(slug, pin, optional_group, addon_for))
+        entries.append(
+            ModEntry(slug, pin, optional_group, addon_for, default_enabled)
+        )
 
     return entries
 
 
-def filter_mod_entries(entries, disabled_groups=None):
+def filter_mod_entries(entries, disabled_groups=None, enabled_groups=None):
     disabled_groups = set(disabled_groups or ())
+    enabled_groups = set(enabled_groups or ())
+    disabled_groups.update(
+        entry.optional_group
+        for entry in entries
+        if entry.optional_group is not None
+        and not entry.default_enabled
+        and entry.optional_group not in enabled_groups
+    )
     return [
         entry for entry in entries
         if entry.optional_group not in disabled_groups
@@ -169,9 +183,12 @@ def install_mods(
     out_dir,
     with_deps=True,
     disabled_groups=None,
+    enabled_groups=None,
 ):
     """Install the mods into out_dir. Returns the list of mods that failed."""
-    entries = filter_mod_entries(parse_entries(mod_lines), disabled_groups)
+    entries = filter_mod_entries(
+        parse_entries(mod_lines), disabled_groups, enabled_groups,
+    )
     if not entries:
         return []
 

@@ -169,9 +169,13 @@ def mod_preferences_path():
 
 
 def load_disabled_mods(path=None):
+    return load_mod_preferences(path)[0]
+
+
+def load_mod_preferences(path=None):
     path = Path(path) if path is not None else mod_preferences_path()
     if not path.exists():
-        return set()
+        return set(), set()
 
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -183,19 +187,30 @@ def load_disabled_mods(path=None):
         not isinstance(project, str) for project in disabled_mods
     ):
         raise RuntimeError("Die gespeicherten Mod-Einstellungen sind ungültig.")
-    return {project.lower() for project in disabled_mods}
+    enabled_groups = data.get("enabled_groups", [])
+    if not isinstance(enabled_groups, list) or any(
+        not isinstance(group, str) for group in enabled_groups
+    ):
+        raise RuntimeError("Die gespeicherten Mod-Einstellungen sind ungültig.")
+    return (
+        {project.lower() for project in disabled_mods},
+        {group.upper() for group in enabled_groups},
+    )
 
 
-def save_disabled_mods(disabled_mods, path=None):
+def save_disabled_mods(disabled_mods, path=None, enabled_groups=None):
     path = Path(path) if path is not None else mod_preferences_path()
     path.parent.mkdir(parents=True, exist_ok=True)
+    preferences = {"disabled_mods": sorted(disabled_mods)}
+    if enabled_groups is not None:
+        preferences["enabled_groups"] = sorted(enabled_groups)
     path.write_text(
-        json.dumps({"disabled_mods": sorted(disabled_mods)}, indent=2) + "\n",
+        json.dumps(preferences, indent=2) + "\n",
         encoding="utf-8",
     )
 
 
-def launch_command(fabric_version, disabled_mod_groups=None):
+def launch_command(fabric_version, disabled_mod_groups=None, enabled_mod_groups=None):
     if getattr(sys, "frozen", False):
         command = [sys.executable, "--backend", "--fabric-version", fabric_version]
     else:
@@ -212,6 +227,8 @@ def launch_command(fabric_version, disabled_mod_groups=None):
 
     if disabled_mod_groups:
         command.extend(["--disabled-mod-groups", *sorted(disabled_mod_groups)])
+    if enabled_mod_groups:
+        command.extend(["--enabled-mod-groups", *sorted(enabled_mod_groups)])
     return command
 
 
@@ -474,10 +491,11 @@ class StodoLauncher:
             self.mod_entries = []
             self.mod_config_error = str(error)
         try:
-            self.disabled_mods = load_disabled_mods()
+            self.disabled_mods, self.enabled_mod_groups = load_mod_preferences()
             self.mod_preferences_error = None
         except RuntimeError as error:
             self.disabled_mods = set()
+            self.enabled_mod_groups = set()
             self.mod_preferences_error = str(error)
         self._initialize_mod_group_vars()
         self.game_status_error = False
@@ -654,31 +672,79 @@ class StodoLauncher:
             group = entry.optional_group
             if group is None or group in self.mod_group_vars:
                 continue
+            members = [
+                candidate for candidate in self.mod_entries
+                if candidate.optional_group == group
+            ]
             disabled = any(
                 candidate.optional_group == group
                 and candidate.project in self.disabled_mods
-                for candidate in self.mod_entries
+                for candidate in members
             )
+            if group in getattr(self, "enabled_mod_groups", set()):
+                enabled = True
+            else:
+                enabled = not disabled and all(
+                    candidate.default_enabled for candidate in members
+                )
             self.mod_group_vars[group] = tk.BooleanVar(
                 master=self.root,
-                value=not disabled,
+                value=enabled,
             )
 
     def _save_mod_preferences(self):
+        self._sync_mod_addon_controls()
         disabled_mods = {
             entry.project for entry in self.mod_entries
             if entry.optional_group is not None
             and not self.mod_group_vars[entry.optional_group].get()
+            and (
+                entry.addon_for is None
+                or self.mod_group_vars[entry.addon_for].get()
+                or entry.project in self.disabled_mods
+            )
+        }
+        enabled_groups = {
+            group for group, variable in self.mod_group_vars.items()
+            if variable.get()
+            and any(
+                entry.optional_group == group and not entry.default_enabled
+                for entry in self.mod_entries
+            )
         }
         self.disabled_mods = disabled_mods
+        self.enabled_mod_groups = enabled_groups
         try:
-            save_disabled_mods(disabled_mods)
+            save_disabled_mods(disabled_mods, enabled_groups=enabled_groups)
         except OSError as error:
             messagebox.showerror(
                 "Mod-Einstellungen konnten nicht gespeichert werden",
                 str(error),
                 parent=self.root,
             )
+
+    def _sync_mod_addon_controls(self):
+        parent_states = getattr(self, "mod_addon_parent_enabled", {})
+        self.mod_addon_parent_enabled = parent_states
+        for parent_group, child_group, checkbox in getattr(
+            self, "mod_addon_checkbuttons", [],
+        ):
+            if parent_group is None or child_group is None:
+                continue
+            parent_variable = self.mod_group_vars.get(parent_group)
+            parent_enabled = parent_variable is None or parent_variable.get()
+            child_variable = self.mod_group_vars[child_group]
+            if not parent_enabled:
+                child_variable.set(False)
+            elif parent_states.get(child_group) is False:
+                child_is_disabled = any(
+                    entry.optional_group == child_group
+                    and entry.project in self.disabled_mods
+                    for entry in self.mod_entries
+                )
+                child_variable.set(not child_is_disabled)
+            checkbox.configure(state="normal" if parent_enabled else "disabled")
+            self.mod_addon_parent_enabled[child_group] = parent_enabled
 
     def _toggle_mod_dropdown(self):
         if self.mods_popup is not None:
@@ -738,9 +804,9 @@ class StodoLauncher:
                 pady=8,
             ).pack(fill="x")
         else:
-            visible_entries = [
-                entry for entry in self.mod_entries if entry.addon_for is None
-            ]
+            visible_entries = self.mod_entries
+            self.mod_addon_checkbuttons = []
+            self.mod_addon_parent_enabled = {}
             if not visible_entries:
                 tk.Label(
                     panel,
@@ -813,34 +879,47 @@ class StodoLauncher:
             rows = []
             for entry in visible_entries:
                 display_name = mod_display_name(entry)
+                is_addon = entry.addon_for is not None
+                row_label = f"└─ {display_name}" if is_addon else display_name
                 row = tk.Frame(rows_parent, bg=COLORS["panel"])
                 row.pack(fill="x")
                 rows.append(row)
                 if entry.optional_group is None:
                     selection_widget = tk.Label(
                         row,
-                        text=display_name,
+                        text=row_label,
                         fg=COLORS["muted"],
                         bg=COLORS["panel"],
                         font=("Segoe UI", 10),
                         anchor="w",
-                        padx=12,
+                        padx=24 if is_addon else 12,
                         pady=6,
                     )
                     selection_widget.pack(side="left", fill="x", expand=True)
                 else:
                     variable = self.mod_group_vars.get(entry.optional_group)
                     if variable is None:
+                        members = [
+                            candidate for candidate in self.mod_entries
+                            if candidate.optional_group == entry.optional_group
+                        ]
                         disabled = any(
-                            candidate.optional_group == entry.optional_group
-                            and candidate.project in getattr(self, "disabled_mods", set())
-                            for candidate in self.mod_entries
+                            candidate.project in getattr(self, "disabled_mods", set())
+                            for candidate in members
                         )
-                        variable = tk.BooleanVar(master=self.root, value=not disabled)
+                        enabled = (
+                            entry.optional_group
+                            in getattr(self, "enabled_mod_groups", set())
+                            or (
+                                not disabled
+                                and all(candidate.default_enabled for candidate in members)
+                            )
+                        )
+                        variable = tk.BooleanVar(master=self.root, value=enabled)
                         self.mod_group_vars[entry.optional_group] = variable
                     selection_widget = tk.Checkbutton(
                         row,
-                        text=display_name,
+                        text=row_label,
                         variable=variable,
                         command=self._save_mod_preferences,
                         fg=COLORS["text"],
@@ -852,10 +931,14 @@ class StodoLauncher:
                         anchor="w",
                         cursor="hand2",
                         font=("Segoe UI", 10),
-                        padx=12,
+                        padx=24 if is_addon else 12,
                         pady=6,
                     )
                     selection_widget.pack(side="left", fill="x", expand=True)
+                    if is_addon:
+                        self.mod_addon_checkbuttons.append(
+                            (entry.addon_for, entry.optional_group, selection_widget)
+                        )
 
                 modrinth_button = tk.Button(
                     row,
@@ -874,6 +957,8 @@ class StodoLauncher:
                 bind_mousewheel(row)
                 bind_mousewheel(selection_widget)
                 bind_mousewheel(modrinth_button)
+
+            self._sync_mod_addon_controls()
 
             if canvas is not None:
                 panel.update_idletasks()
@@ -1429,7 +1514,17 @@ class StodoLauncher:
                 group for group, variable in self.mod_group_vars.items()
                 if not variable.get()
             }
-            command = launch_command(selected_version, disabled_groups)
+            enabled_groups = {
+                group for group, variable in self.mod_group_vars.items()
+                if variable.get()
+                and any(
+                    entry.optional_group == group and not entry.default_enabled
+                    for entry in self.mod_entries
+                )
+            }
+            command = launch_command(
+                selected_version, disabled_groups, enabled_groups,
+            )
         except (FileNotFoundError, OSError, ValueError) as error:
             message = str(error) if isinstance(error, (FileNotFoundError, ValueError)) else \
                 "Der Launcherprozess konnte nicht gestartet werden."

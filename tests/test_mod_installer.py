@@ -381,6 +381,7 @@ class LauncherTests(unittest.TestCase):
             "https://modrinth.com/mod/Iris/version/1.11.7%2B26.3-fabric",
             "V https://modrinth.com/mod/voxy",
             "V1 https://modrinth.com/mod/voxy-worldgen",
+            "-P https://modrinth.com/mod/purescale/versions",
         ])
 
         self.assertEqual(entries, [
@@ -388,7 +389,8 @@ class LauncherTests(unittest.TestCase):
             mod_installer.ModEntry("lithium", "0.14.3", None, None),
             mod_installer.ModEntry("iris", "1.11.7+26.3-fabric", None, None),
             mod_installer.ModEntry("voxy", None, "V", None),
-            mod_installer.ModEntry("voxy-worldgen", None, None, "V"),
+            mod_installer.ModEntry("voxy-worldgen", None, "V1", "V"),
+            mod_installer.ModEntry("purescale", None, "P", None, False),
         ])
 
     def test_source_gui_and_backend_use_local_server_mod_tags(self):
@@ -414,7 +416,7 @@ class LauncherTests(unittest.TestCase):
 
         self.assertEqual(
             [(entry.project, entry.optional_group, entry.addon_for) for entry in entries],
-            [("voxy", "V", None), ("voxy-worldgen", None, "V")],
+            [("voxy", "V", None), ("voxy-worldgen", "V1", "V")],
         )
         self.assertEqual(loaded_config, config)
 
@@ -432,6 +434,31 @@ class LauncherTests(unittest.TestCase):
             [entry.project for entry in mod_installer.filter_mod_entries(entries)],
             ["voxy", "voxy-worldgen", "lithium"],
         )
+        self.assertEqual(
+            [entry.project for entry in mod_installer.filter_mod_entries(entries, {"V1"})],
+            ["voxy", "lithium"],
+        )
+        default_off = mod_installer.parse_entries([
+            "-P https://modrinth.com/mod/purescale/versions",
+        ])
+        self.assertEqual(mod_installer.filter_mod_entries(default_off), [])
+        self.assertEqual(
+            [entry.project for entry in mod_installer.filter_mod_entries(
+                default_off, enabled_groups={"P"},
+            )],
+            ["purescale"],
+        )
+        default_off_parent = mod_installer.parse_entries([
+            "-V https://modrinth.com/mod/voxy",
+            "V1 https://modrinth.com/mod/voxy-worldgen",
+        ])
+        self.assertEqual(mod_installer.filter_mod_entries(default_off_parent), [])
+        self.assertEqual(
+            [entry.project for entry in mod_installer.filter_mod_entries(
+                default_off_parent, enabled_groups={"V"},
+            )],
+            ["voxy", "voxy-worldgen"],
+        )
 
     def test_launch_command_passes_disabled_mod_groups_to_backend(self):
         with patch.object(gui.sys, "frozen", False, create=True), patch.object(
@@ -444,7 +471,18 @@ class LauncherTests(unittest.TestCase):
             ["--disabled-mod-groups", "V"],
         )
 
-    def test_mod_dropdown_hides_group_tags_and_required_checkmarks(self):
+    def test_launch_command_passes_enabled_default_off_groups(self):
+        with patch.object(gui.sys, "frozen", False, create=True), patch.object(
+            gui, "ROOT_DIR", Path.cwd(),
+        ):
+            command = gui.launch_command("fabric-loader-26.3", set(), {"P"})
+
+        self.assertEqual(
+            command[-2:],
+            ["--enabled-mod-groups", "P"],
+        )
+
+    def test_mod_dropdown_shows_addons_as_independent_tree_items(self):
         launcher = gui.StodoLauncher.__new__(gui.StodoLauncher)
         launcher.root = Mock()
         launcher.mod_config_error = None
@@ -469,13 +507,55 @@ class LauncherTests(unittest.TestCase):
 
         self.assertEqual(
             [call.kwargs["text"] for call in checkbutton.call_args_list],
-            ["Voxy"],
+            ["Voxy", "└─ Voxy Worldgen"],
         )
         self.assertIn("Lithium", [call.kwargs["text"] for call in label.call_args_list])
-        self.assertFalse(any(
-            call.kwargs.get("text") == "Voxy Worldgen"
-            for call in label.call_args_list
-        ))
+
+    def test_disabling_parent_unchecks_and_disables_addon_checkbox(self):
+        launcher = gui.StodoLauncher.__new__(gui.StodoLauncher)
+        launcher.root = Mock()
+        launcher.mod_entries = mod_installer.parse_entries([
+            "V https://modrinth.com/mod/voxy",
+            "V1 https://modrinth.com/mod/voxy-worldgen",
+        ])
+        parent_variable = Mock()
+        parent_variable.get.return_value = False
+        child_variable = Mock()
+        child_variable.get.return_value = True
+        child_variable.set.side_effect = lambda value: setattr(
+            child_variable.get, "return_value", value,
+        )
+        launcher.mod_group_vars = {"V": parent_variable, "V1": child_variable}
+        launcher.disabled_mods = set()
+        child_checkbox = Mock()
+        launcher.mod_addon_checkbuttons = [("V", "V1", child_checkbox)]
+
+        with patch.object(gui, "save_disabled_mods"):
+            launcher._save_mod_preferences()
+
+        self.assertFalse(child_variable.get())
+        child_checkbox.configure.assert_called_once_with(state="disabled")
+        self.assertEqual(launcher.disabled_mods, {"voxy"})
+
+        parent_variable.get.return_value = True
+        with patch.object(gui, "save_disabled_mods"):
+            launcher._save_mod_preferences()
+
+        self.assertTrue(child_variable.get())
+        child_checkbox.configure.assert_called_with(state="normal")
+
+        child_variable.set(False)
+        with patch.object(gui, "save_disabled_mods"):
+            launcher._save_mod_preferences()
+        self.assertEqual(launcher.disabled_mods, {"voxy-worldgen"})
+
+        parent_variable.get.return_value = False
+        with patch.object(gui, "save_disabled_mods"):
+            launcher._save_mod_preferences()
+        parent_variable.get.return_value = True
+        with patch.object(gui, "save_disabled_mods"):
+            launcher._save_mod_preferences()
+        self.assertFalse(child_variable.get())
 
     def test_mod_dropdown_scrolls_when_more_than_seven_mods_are_visible(self):
         launcher = gui.StodoLauncher.__new__(gui.StodoLauncher)
@@ -563,7 +643,7 @@ class LauncherTests(unittest.TestCase):
         ), patch.object(gui.webbrowser, "open", return_value=True) as open_url:
             launcher._populate_mod_dropdown(Mock())
 
-            self.assertEqual(button.call_count, 2)
+            self.assertEqual(button.call_count, 3)
             for call in button.call_args_list:
                 self.assertIs(call.kwargs["image"], launcher._modrinth_link_photo)
                 call.kwargs["command"]()
@@ -572,6 +652,7 @@ class LauncherTests(unittest.TestCase):
             [call.args[0] for call in open_url.call_args_list],
             [
                 "https://modrinth.com/mod/voxy",
+                "https://modrinth.com/mod/voxy-worldgen",
                 "https://modrinth.com/mod/lithium",
             ],
         )
@@ -629,16 +710,50 @@ class LauncherTests(unittest.TestCase):
         launcher.root = Mock()
         launcher.mod_entries = entries
         launcher.disabled_mods = disabled_mods
+        parent_variable = Mock()
+        parent_variable.get.return_value = False
+        child_variable = Mock()
+        child_variable.get.return_value = True
+        with patch.object(
+            gui.tk, "BooleanVar", side_effect=[parent_variable, child_variable],
+        ) as boolean_var:
+            launcher._initialize_mod_group_vars()
+
+        self.assertEqual(
+            [call.kwargs["value"] for call in boolean_var.call_args_list],
+            [False, True],
+        )
+        with patch.object(gui, "save_disabled_mods") as save_preferences:
+            launcher._save_mod_preferences()
+
+        save_preferences.assert_called_once_with(
+            {"voxy"}, enabled_groups=set(),
+        )
+
+    def test_default_disabled_mod_can_be_enabled_and_persisted(self):
+        entries = mod_installer.parse_entries([
+            "-P https://modrinth.com/mod/purescale/versions",
+        ])
+        launcher = gui.StodoLauncher.__new__(gui.StodoLauncher)
+        launcher.root = Mock()
+        launcher.mod_entries = entries
+        launcher.disabled_mods = set()
+        launcher.enabled_mod_groups = set()
         variable = Mock()
-        variable.get.return_value = False
+        variable.get.return_value = True
         with patch.object(gui.tk, "BooleanVar", return_value=variable) as boolean_var:
             launcher._initialize_mod_group_vars()
 
         boolean_var.assert_called_once_with(master=launcher.root, value=False)
-        with patch.object(gui, "save_disabled_mods") as save_preferences:
-            launcher._save_mod_preferences()
-
-        save_preferences.assert_called_once_with({"voxy"})
+        self.assertEqual(
+            launcher.mod_group_vars["P"].get(),
+            True,
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "disabled_mods.json"
+            with patch.object(gui, "mod_preferences_path", return_value=path):
+                launcher._save_mod_preferences()
+            self.assertEqual(gui.load_mod_preferences(path), (set(), {"P"}))
 
     def test_open_mod_dropdown_tracks_button_position(self):
         launcher = gui.StodoLauncher.__new__(gui.StodoLauncher)

@@ -455,7 +455,7 @@ def get_login(node, env):
 
 # ---------- Main ----------
 
-def main(fabric_version=None, disabled_mod_groups=None):
+def main(fabric_version=None, disabled_mod_groups=None, enabled_mod_groups=None):
     if not acquire_single_instance():
         sys.exit("Der Launcher ist bereits geöffnet.")
 
@@ -522,6 +522,7 @@ def main(fabric_version=None, disabled_mod_groups=None):
                 mc_version,
                 MODS_DIR,
                 disabled_groups=disabled_mod_groups,
+                enabled_groups=enabled_mod_groups,
             )
             if failed:
                 sys.exit("Mods konnten nicht installiert werden: " + ", ".join(failed))
@@ -555,8 +556,18 @@ def cli(show_errors=True):
             default=[],
             help="Optionale Mod-Gruppen, die beim Start ausgelassen werden",
         )
+        parser.add_argument(
+            "--enabled-mod-groups",
+            nargs="*",
+            default=[],
+            help="Standardmäßig deaktivierte Mod-Gruppen, die aktiviert werden",
+        )
         arguments = parser.parse_args()
-        return main(arguments.fabric_version, set(arguments.disabled_mod_groups)) or 0
+        return main(
+            arguments.fabric_version,
+            set(arguments.disabled_mod_groups),
+            set(arguments.enabled_mod_groups),
+        ) or 0
     except SystemExit as e:
         if e.code not in (None, 0):
             if show_errors:

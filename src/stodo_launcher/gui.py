@@ -1,5 +1,6 @@
 import ctypes
 import json
+import math
 import os
 import queue
 import subprocess
@@ -13,7 +14,7 @@ import webbrowser
 from pathlib import Path
 from tkinter import messagebox, ttk
 
-from PIL import Image, ImageOps, ImageTk
+from PIL import Image, ImageDraw, ImageEnhance, ImageOps, ImageTk
 import minecraft_launcher_lib as mll
 
 from . import mod_installer, shortcuts, updater
@@ -26,13 +27,13 @@ ROOT_DIR = (
 )
 
 COLORS = {
-    "background": "#10131a",
-    "panel": "#171b24",
-    "panel_light": "#202633",
-    "overlay": "#171b24",
-    "accent": "#55a630",
-    "accent_hover": "#64b83b",
-    "accent_light": "#91c76a",
+    "background": "#11161d",
+    "panel": "#191f27",
+    "panel_light": "#242c36",
+    "overlay": "#19212a",
+    "accent": "#128a59",
+    "accent_hover": "#18a66c",
+    "accent_light": "#75c994",
     "text": "#f7f8fa",
     "muted": "#a9b0bd",
     "line": "#293142",
@@ -248,17 +249,208 @@ def _minecraft_is_running():
     return True
 
 
+def _rounded_rectangle_points(width, height, radius, rounded_corners):
+    left = top = 0.75
+    right, bottom = width - 0.75, height - 0.75
+    radius = min(radius, (right - left) / 2, (bottom - top) / 2)
+    points = []
+    corners = (
+        ("top_left", left + radius, top + radius, 180, (left, top)),
+        ("top_right", right - radius, top + radius, 270, (right, top)),
+        ("bottom_right", right - radius, bottom - radius, 0, (right, bottom)),
+        ("bottom_left", left + radius, bottom - radius, 90, (left, bottom)),
+    )
+    for name, center_x, center_y, start_angle, square_point in corners:
+        if name in rounded_corners:
+            for step in range(7):
+                angle = math.radians(start_angle + step * 15)
+                points.extend((
+                    center_x + radius * math.cos(angle),
+                    center_y + radius * math.sin(angle),
+                ))
+        else:
+            points.extend(square_point)
+    return points
+
+
+class RoundedButton(tk.Canvas):
+    def __init__(
+        self,
+        master,
+        text,
+        command=None,
+        bg=COLORS["panel"],
+        hover=COLORS["panel_light"],
+        fg=COLORS["text"],
+        height=40,
+        width=None,
+        font=("Segoe UI", 9, "bold"),
+        padx=14,
+        outline=COLORS["line"],
+        radius=8,
+    ):
+        font_size = font[1] if isinstance(font, tuple) else 9
+        character_width = font_size * 1.333 * 0.54
+        text_width = len(text) * character_width
+        if width is not None:
+            text_width = max(text_width, width * character_width)
+        self._requested_width = round(text_width + padx * 2)
+        self._requested_height = height
+        self._button_text = text
+        self._command = command
+        self._button_bg = bg
+        self._hover_bg = hover
+        self._foreground = fg
+        self._disabled_foreground = COLORS["muted"]
+        self._outline = outline
+        self._radius = radius
+        self._font = font
+        self._state = "normal"
+        self._hovered = False
+        self._pressed = False
+        self._cursor = "hand2" if command is not None else "arrow"
+        super().__init__(
+            master,
+            width=self._requested_width,
+            height=height,
+            bg=master.cget("bg"),
+            highlightthickness=0,
+            bd=0,
+            cursor=self._cursor,
+            takefocus=command is not None,
+        )
+        self.bind("<Configure>", self._draw)
+        self.bind("<Enter>", self._on_enter)
+        self.bind("<Leave>", self._on_leave)
+        self.bind("<ButtonPress-1>", self._on_press)
+        self.bind("<ButtonRelease-1>", self._on_release)
+        self.bind("<space>", self._on_key_press)
+        self.bind("<Return>", self._on_key_press)
+        self._draw()
+
+    def configure(self, cnf=None, **kwargs):
+        if isinstance(cnf, dict):
+            kwargs = {**cnf, **kwargs}
+        elif cnf is not None:
+            return super().configure(cnf, **kwargs)
+        if not kwargs:
+            return super().configure()
+
+        canvas_options = {}
+        redraw = False
+        for option, value in kwargs.items():
+            if option == "text":
+                self._button_text = value
+                redraw = True
+            elif option in ("bg", "background"):
+                self._button_bg = value
+                redraw = True
+            elif option in ("activebackground", "hover"):
+                self._hover_bg = value
+                redraw = True
+            elif option in ("fg", "foreground"):
+                self._foreground = value
+                redraw = True
+            elif option == "disabledforeground":
+                self._disabled_foreground = value
+                redraw = True
+            elif option == "outline":
+                self._outline = value
+                redraw = True
+            elif option == "state":
+                self._state = value
+                redraw = True
+                canvas_options["cursor"] = (
+                    self._cursor if value != "disabled" else "arrow"
+                )
+            elif option == "cursor":
+                self._cursor = value
+                canvas_options["cursor"] = (
+                    value if self._state != "disabled" else "arrow"
+                )
+            else:
+                canvas_options[option] = value
+
+        result = super().configure(**canvas_options) if canvas_options else None
+        if redraw:
+            self._draw()
+        return result
+
+    config = configure
+
+    def _draw(self, _event=None):
+        width = max(self.winfo_width(), self._requested_width)
+        height = max(self.winfo_height(), self._requested_height)
+        self.delete("all")
+        disabled = self._state == "disabled"
+        fill = self._button_bg
+        if self._hovered and not disabled:
+            fill = self._hover_bg
+        outline = "#59616d" if disabled else self._outline
+        foreground = self._disabled_foreground if disabled else self._foreground
+        self.create_polygon(
+            *_rounded_rectangle_points(
+                width,
+                height,
+                self._radius,
+                {"top_left", "top_right", "bottom_right", "bottom_left"},
+            ),
+            fill=fill,
+            outline=outline,
+            width=1,
+            tags="button",
+        )
+        self.create_text(
+            width / 2,
+            height / 2,
+            text=self._button_text,
+            fill=foreground,
+            font=self._font,
+            tags="label",
+        )
+
+    def _on_enter(self, _event):
+        self._hovered = True
+        self._draw()
+
+    def _on_leave(self, _event):
+        self._hovered = False
+        self._pressed = False
+        self._draw()
+
+    def _on_press(self, _event):
+        if self._state != "disabled" and self._command is not None:
+            self._pressed = True
+            self.focus_set()
+            self._draw()
+
+    def _on_release(self, event):
+        should_invoke = (
+            self._pressed
+            and self._state != "disabled"
+            and self._command is not None
+            and 0 <= event.x < self.winfo_width()
+            and 0 <= event.y < self.winfo_height()
+        )
+        self._pressed = False
+        self._draw()
+        if should_invoke:
+            self._command()
+
+    def _on_key_press(self, _event):
+        if self._state != "disabled" and self._command is not None:
+            self._command()
+
+
 class StodoLauncher:
     def __init__(self, root, current_version):
         self.root = root
         self.current_version = current_version
         with Image.open(ROOT_DIR / "background.jpg") as background:
-            self._background_image = background.convert("RGB")
+            self._background_image = ImageEnhance.Brightness(
+                background.convert("RGB"),
+            ).enhance(0.78)
         self._background_photo = None
-        with Image.open(ROOT_DIR / "Stockelsdorf.png") as stockelsdorf:
-            logo = stockelsdorf.convert("RGBA")
-            logo.thumbnail((110, 44), Image.Resampling.LANCZOS)
-            self._stockelsdorf_photo = ImageTk.PhotoImage(logo, master=self.root)
         with Image.open(ROOT_DIR / "link.ico") as link_icon:
             link_image = link_icon.convert("RGBA")
             link_image.thumbnail((18, 18), Image.Resampling.LANCZOS)
@@ -346,8 +538,8 @@ class StodoLauncher:
 
     def _make_window(self):
         self.root.title("Stodo Mc Launcher")
-        self.root.geometry("1120x720")
-        self.root.minsize(900, 600)
+        self.root.geometry("1280x720")
+        self.root.minsize(960, 620)
         self.root.configure(bg=COLORS["background"])
         style = ttk.Style(self.root)
         style.theme_use("clam")
@@ -395,14 +587,18 @@ class StodoLauncher:
         header = tk.Frame(self.content, bg=COLORS["background"], height=76)
         header.grid(row=0, column=0, sticky="ew")
         header.grid_propagate(False)
-        brand = tk.Frame(header, bg=COLORS["background"])
-        brand.pack(side="left", padx=(28, 24))
-        tk.Label(
-            brand,
-            image=self._stockelsdorf_photo,
-            bg=COLORS["background"],
-            highlightthickness=0,
-        ).pack(side="left")
+        RoundedButton(
+            header,
+            text="Stockelsdorf",
+            fg="#161616",
+            bg="#f4c21b",
+            hover="#f4c21b",
+            height=40,
+            font=("Segoe UI", 10, "bold"),
+            padx=12,
+            outline="#f4c21b",
+            radius=12,
+        ).pack(side="left", padx=(28, 24), pady=18)
         tk.Frame(header, bg=COLORS["line"], width=1, height=26).pack(
             side="left", padx=(0, 18),
         )
@@ -416,20 +612,16 @@ class StodoLauncher:
     def _make_mod_dropdown(self, header):
         self.mods_popup = None
         self.mods_header = header
-        self.mods_button = tk.Button(
+        self.mods_button = RoundedButton(
             header,
             text="MODS  ▾",
-            fg=COLORS["text"],
-            bg=COLORS["panel"],
-            activeforeground=COLORS["text"],
-            activebackground=COLORS["panel_light"],
-            relief="flat",
-            bd=0,
-            cursor="hand2",
-            font=("Segoe UI", 9, "bold"),
-            padx=14,
-            pady=8,
             command=self._toggle_mod_dropdown,
+            bg=COLORS["panel"],
+            hover=COLORS["panel_light"],
+            height=40,
+            width=11,
+            font=("Segoe UI", 9, "bold"),
+            outline=COLORS["line"],
         )
         self.mods_button.pack(side="right", padx=(10, 28), pady=18)
         header.bind("<Configure>", self._reposition_mod_dropdown, add="+")
@@ -623,12 +815,12 @@ class StodoLauncher:
         intro = tk.Frame(home, bg=COLORS["background"])
         intro.grid(row=0, column=0, sticky="ew", pady=(0, 16))
         tk.Label(
-            intro, text="SPIELER ONLINE", fg=COLORS["accent_light"],
+            intro, text="SPIELER ONLINE", fg=COLORS["muted"],
             bg=COLORS["background"], font=("Segoe UI", 10),
         ).pack(anchor="w")
         self.server_status_label = tk.Label(
             intro, text="Spieler werden geladen ...", fg=COLORS["text"],
-            bg=COLORS["background"], font=("Segoe UI", 21, "bold"),
+            bg=COLORS["background"], font=("Segoe UI", 25, "bold"),
         )
         self.server_status_label.pack(anchor="w", pady=(3, 0))
 
@@ -637,12 +829,15 @@ class StodoLauncher:
         cards.grid_rowconfigure(0, weight=1)
         cards.grid_columnconfigure(0, weight=1)
 
-        self.hero = tk.Frame(cards, bg=COLORS["panel"])
+        self.hero = tk.Frame(
+            cards,
+            bg=COLORS["background"],
+        )
         self.hero.grid(row=0, column=0, sticky="nsew")
         self.hero.grid_rowconfigure(0, weight=1)
         self.hero.grid_columnconfigure(0, weight=1)
         self.scene = tk.Canvas(
-            self.hero, bg=COLORS["panel"], highlightthickness=0, bd=0,
+            self.hero, bg=COLORS["background"], highlightthickness=0, bd=0,
         )
         self.scene.grid(row=0, column=0, sticky="nsew")
         self.scene.bind("<Configure>", self._draw_background)
@@ -667,11 +862,27 @@ class StodoLauncher:
             font=("Segoe UI", 18, "bold"),
         ).pack(anchor="w", padx=20, pady=(12, 18))
 
-        controls = tk.Frame(self.hero, bg=COLORS["panel"], height=104)
+        controls = tk.Canvas(
+            self.hero,
+            bg=COLORS["background"],
+            height=104,
+            highlightthickness=0,
+            bd=0,
+        )
         controls.grid(row=1, column=0, sticky="ew")
         controls.grid_propagate(False)
-        game_info = tk.Frame(controls, bg=COLORS["panel"])
-        game_info.pack(side="left", fill="y", padx=20, pady=18)
+        self.controls_content = tk.Frame(controls, bg=COLORS["panel"])
+        self.controls_window = controls.create_window(
+            10,
+            0,
+            anchor="nw",
+            window=self.controls_content,
+            width=1,
+            height=104,
+        )
+        controls.bind("<Configure>", self._draw_controls_background)
+        game_info = tk.Frame(self.controls_content, bg=COLORS["panel"])
+        game_info.pack(side="left", fill="y", padx=(10, 20), pady=18)
         tk.Label(
             game_info, text="MINECRAFT", fg=COLORS["text"],
             bg=COLORS["panel"], font=("Segoe UI", 11, "bold"),
@@ -680,7 +891,7 @@ class StodoLauncher:
             game_info, text="Java Edition  ·  Fabric", fg=COLORS["muted"],
             bg=COLORS["panel"], font=("Segoe UI", 10),
         ).pack(anchor="w", pady=(5, 0))
-        picker = tk.Frame(controls, bg=COLORS["panel"])
+        picker = tk.Frame(self.controls_content, bg=COLORS["panel"])
         picker.pack(side="left", fill="y", pady=17)
         tk.Label(
             picker, text="FABRIC VERSION", fg=COLORS["muted"],
@@ -704,14 +915,21 @@ class StodoLauncher:
         self._button(
             picker, "↻", self._refresh_fabric_versions,
             bg=COLORS["panel_light"], hover=COLORS["line"], width=3,
-            height=39, font=("Segoe UI", 11, "bold"),
+            height=39, padx=8, font=("Segoe UI", 11, "bold"),
         ).pack(side="left", padx=(8, 0), fill="y")
         self.play_button = self._button(
-            controls, "▶   SPIELEN", self._launch, bg=COLORS["accent"],
-            hover=COLORS["accent_hover"], height=56, width=18,
+            self.controls_content,
+            "▶   SPIELEN",
+            self._launch,
+            bg=COLORS["accent"],
+            hover=COLORS["accent_hover"],
+            height=56,
+            width=24,
+            padx=18,
+            outline="#36b981",
             font=("Segoe UI", 12, "bold"),
         )
-        self.play_button.pack(side="right", padx=20, pady=20)
+        self.play_button.pack(side="right", padx=10, pady=20)
         if not self.fabric_versions:
             self.play_button.configure(state="disabled")
             self.state = "Fabric installieren, um zu spielen"
@@ -737,37 +955,31 @@ class StodoLauncher:
         )
         self.uninstall_button = self._button(
             footer, "DEINSTALLIEREN", self._uninstall_launcher,
-            bg=COLORS["danger"], hover=COLORS["danger_hover"], height=30,
+            bg=COLORS["background"], hover="#251b20", fg=COLORS["danger"],
+            height=30, outline=COLORS["danger"],
             font=("Segoe UI", 8, "bold"),
         )
-        self.uninstall_button.pack(side="right", padx=(0, 20), pady=5)
+        self.uninstall_button.pack(side="right", padx=(0, 25), pady=5)
         if os.name != "nt" or not getattr(sys, "frozen", False):
             self.uninstall_button.configure(state="disabled", cursor="arrow")
-        self.version_label.pack(side="right", padx=(7, 12), pady=12)
+        self.version_label.pack(side="right", padx=(7, 25), pady=12)
 
     def _button(self, parent, text, command, bg, hover, fg=COLORS["text"], height=40,
-                width=None, font=("Segoe UI", 9, "bold")):
-        button = tk.Button(
-            parent, text=text, command=command, bg=bg, fg=fg,
-            activebackground=hover, activeforeground=fg,
-            relief="flat", bd=0, cursor="hand2", height=1,
-            font=font, padx=14, pady=max(2, int((height - 30) / 2)),
-            highlightthickness=1, highlightbackground=COLORS["line"],
-            highlightcolor=COLORS["line"],
+                width=None, font=("Segoe UI", 9, "bold"), padx=14,
+                outline=COLORS["line"]):
+        return RoundedButton(
+            parent,
+            text=text,
+            command=command,
+            bg=bg,
+            hover=hover,
+            fg=fg,
+            height=height,
+            width=width,
+            font=font,
+            padx=padx,
+            outline=outline,
         )
-        if width:
-            button.configure(width=width)
-        def on_enter(event):
-            if event.widget["state"] != "disabled":
-                event.widget.configure(bg=hover)
-
-        def on_leave(event):
-            if event.widget["state"] != "disabled":
-                event.widget.configure(bg=bg)
-
-        button.bind("<Enter>", on_enter)
-        button.bind("<Leave>", on_leave)
-        return button
 
     def _draw_background(self, event):
         canvas = event.widget
@@ -778,6 +990,21 @@ class StodoLauncher:
             self._background_image,
             (width, height),
             method=Image.Resampling.LANCZOS,
+        ).convert("RGBA")
+        radius = 12
+        mask = Image.new("L", (width, height), 0)
+        mask_draw = ImageDraw.Draw(mask)
+        mask_draw.rounded_rectangle(
+            (0, 0, width - 1, height + radius),
+            radius=radius,
+            fill=255,
+        )
+        fitted_image.putalpha(mask)
+        ImageDraw.Draw(fitted_image).rounded_rectangle(
+            (0, 0, width - 1, height + radius),
+            radius=radius,
+            outline=COLORS["line"],
+            width=1,
         )
         self._background_photo = ImageTk.PhotoImage(fitted_image, master=self.root)
         canvas.delete("background")
@@ -786,6 +1013,29 @@ class StodoLauncher:
         )
         canvas.tag_lower("background")
         canvas.tag_raise("copy")
+
+    def _draw_controls_background(self, event):
+        canvas = event.widget
+        canvas.delete("controls-background")
+        canvas.create_polygon(
+            *_rounded_rectangle_points(
+                event.width,
+                event.height,
+                12,
+                {"bottom_left", "bottom_right"},
+            ),
+            fill=COLORS["panel"],
+            outline=COLORS["line"],
+            width=1,
+            tags="controls-background",
+        )
+        canvas.tag_lower("controls-background")
+        canvas.coords(self.controls_window, 10, 0)
+        canvas.itemconfigure(
+            self.controls_window,
+            width=max(1, event.width - 20),
+            height=event.height,
+        )
 
     def _set_status(self, text, color=COLORS["success"]):
         self.state = text

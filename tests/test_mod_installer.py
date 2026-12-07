@@ -325,6 +325,8 @@ class LauncherTests(unittest.TestCase):
         with patch.object(gui.tk, "Frame", return_value=Mock()), patch.object(
             gui.tk, "Canvas", return_value=Mock(),
         ), patch.object(
+            gui, "RoundedButton", return_value=Mock(),
+        ), patch.object(
             gui.tk, "Label", side_effect=[status_label, version_label],
         ) as labels:
             launcher._make_footer()

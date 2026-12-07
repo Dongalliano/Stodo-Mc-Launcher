@@ -477,6 +477,69 @@ class LauncherTests(unittest.TestCase):
             for call in label.call_args_list
         ))
 
+    def test_mod_dropdown_scrolls_when_more_than_seven_mods_are_visible(self):
+        launcher = gui.StodoLauncher.__new__(gui.StodoLauncher)
+        launcher.root = Mock()
+        launcher.mod_config_error = None
+        launcher.mod_entries = mod_installer.parse_entries([
+            f"https://modrinth.com/mod/mod-{index}"
+            for index in range(8)
+        ])
+        launcher.mod_group_vars = {}
+        launcher._modrinth_link_photo = object()
+
+        canvas = Mock()
+        canvas.create_window.return_value = "mod-list-window"
+        list_frame = Mock()
+        list_frame.winfo_reqheight.return_value = 300
+        list_frame.winfo_reqwidth.return_value = 480
+        rows = []
+        mod_label = Mock()
+        mod_button = Mock()
+        scrollbar = Mock()
+
+        def create_frame(parent, **_kwargs):
+            if parent is canvas:
+                return list_frame
+            if parent is list_frame:
+                row = Mock()
+                row.winfo_reqheight.return_value = 30
+                rows.append(row)
+                return row
+            return Mock()
+
+        with patch.object(gui.tk, "Label", return_value=mod_label), patch.object(
+            gui.tk, "Frame", side_effect=create_frame,
+        ), patch.object(
+            gui.tk, "Canvas", return_value=canvas,
+        ), patch.object(
+            gui.ttk, "Scrollbar", return_value=scrollbar,
+        ) as create_scrollbar, patch.object(
+            gui.tk, "Button", return_value=mod_button,
+        ):
+            launcher._populate_mod_dropdown(Mock())
+
+        self.assertEqual(len(rows), 8)
+        canvas.configure.assert_any_call(width=480, height=210)
+        canvas.itemconfigure.assert_called_with(
+            "mod-list-window",
+            width=480,
+        )
+        create_scrollbar.assert_called_once()
+        self.assertEqual(
+            create_scrollbar.call_args.kwargs,
+            {
+                "orient": "vertical",
+                "command": canvas.yview,
+                "style": "Mods.Vertical.TScrollbar",
+            },
+        )
+        scroll_handler = rows[0].bind.call_args.args[1]
+        self.assertIs(mod_label.bind.call_args.args[1], scroll_handler)
+        self.assertIs(mod_button.bind.call_args.args[1], scroll_handler)
+        scroll_handler(Mock(delta=-120))
+        canvas.yview_scroll.assert_called_once_with(3, "units")
+
     def test_mod_dropdown_links_visible_mods_to_their_modrinth_pages(self):
         launcher = gui.StodoLauncher.__new__(gui.StodoLauncher)
         launcher.root = Mock()

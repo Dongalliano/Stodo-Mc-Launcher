@@ -44,6 +44,8 @@ COLORS = {
     "disabled": "#777d77",
 }
 
+MOD_DROPDOWN_VISIBLE_ROWS = 7
+
 STATUS_FILE_ENV = "STODO_LAUNCHER_STATUS_FILE"
 GAME_MUTEX_NAME = "Local\\StodoMcLauncherGame"
 
@@ -550,6 +552,26 @@ class StodoLauncher:
             lightcolor=COLORS["accent"], darkcolor=COLORS["accent"],
             padding=(12, 9), arrowsize=14, relief="flat",
         )
+        style.configure(
+            "Mods.Vertical.TScrollbar",
+            background=COLORS["panel_light"],
+            darkcolor=COLORS["panel_light"],
+            lightcolor=COLORS["panel_light"],
+            troughcolor=COLORS["panel"],
+            bordercolor=COLORS["line"],
+            arrowcolor=COLORS["muted"],
+            arrowsize=8,
+            width=12,
+            relief="flat",
+        )
+        style.map(
+            "Mods.Vertical.TScrollbar",
+            background=[
+                ("pressed", COLORS["accent"]),
+                ("active", COLORS["accent_light"]),
+            ],
+            arrowcolor=[("active", COLORS["text"])],
+        )
         style.map(
             "Fabric.TCombobox",
             fieldbackground=[("readonly", COLORS["panel_light"])],
@@ -731,12 +753,71 @@ class StodoLauncher:
                     pady=8,
                 ).pack(fill="x")
 
+            rows_parent = panel
+            list_frame = None
+            canvas = None
+            list_window = None
+            if len(visible_entries) > MOD_DROPDOWN_VISIBLE_ROWS:
+                scroll_container = tk.Frame(panel, bg=COLORS["panel"])
+                scroll_container.pack(fill="both", expand=True)
+                canvas = tk.Canvas(
+                    scroll_container,
+                    bg=COLORS["panel"],
+                    highlightthickness=0,
+                    borderwidth=0,
+                )
+                scrollbar = ttk.Scrollbar(
+                    scroll_container,
+                    orient="vertical",
+                    command=canvas.yview,
+                    style="Mods.Vertical.TScrollbar",
+                )
+                canvas.configure(yscrollcommand=scrollbar.set)
+                scrollbar.pack(side="right", fill="y")
+                canvas.pack(side="left", fill="both", expand=True)
+                list_frame = tk.Frame(canvas, bg=COLORS["panel"])
+                list_window = canvas.create_window(
+                    (0, 0), window=list_frame, anchor="nw",
+                )
+                list_frame.bind(
+                    "<Configure>",
+                    lambda _event: canvas.configure(
+                        scrollregion=canvas.bbox("all"),
+                    ),
+                )
+                canvas.bind(
+                    "<Configure>",
+                    lambda event: canvas.itemconfigure(
+                        list_window, width=event.width,
+                    ),
+                )
+                rows_parent = list_frame
+
+            wheel_delta = 0
+
+            def scroll_mod_list(event):
+                nonlocal wheel_delta
+                if canvas is None:
+                    return "break"
+                wheel_delta += event.delta
+                steps = int(wheel_delta / 120)
+                wheel_delta -= steps * 120
+                if steps:
+                    canvas.yview_scroll(-steps * 3, "units")
+                return "break"
+
+            def bind_mousewheel(widget):
+                if canvas is not None:
+                    widget.bind("<MouseWheel>", scroll_mod_list)
+
+            rows = []
             for entry in visible_entries:
                 display_name = mod_display_name(entry)
-                row = tk.Frame(panel, bg=COLORS["panel"])
+                row = tk.Frame(rows_parent, bg=COLORS["panel"])
                 row.pack(fill="x")
+                rows.append(row)
                 if entry.optional_group is None:
-                    tk.Label(
+                    selection_widget = tk.Label(
                         row,
                         text=display_name,
                         fg=COLORS["muted"],
@@ -745,7 +826,8 @@ class StodoLauncher:
                         anchor="w",
                         padx=12,
                         pady=6,
-                    ).pack(side="left", fill="x", expand=True)
+                    )
+                    selection_widget.pack(side="left", fill="x", expand=True)
                 else:
                     variable = self.mod_group_vars.get(entry.optional_group)
                     if variable is None:
@@ -756,7 +838,7 @@ class StodoLauncher:
                         )
                         variable = tk.BooleanVar(master=self.root, value=not disabled)
                         self.mod_group_vars[entry.optional_group] = variable
-                    tk.Checkbutton(
+                    selection_widget = tk.Checkbutton(
                         row,
                         text=display_name,
                         variable=variable,
@@ -772,9 +854,10 @@ class StodoLauncher:
                         font=("Segoe UI", 10),
                         padx=12,
                         pady=6,
-                    ).pack(side="left", fill="x", expand=True)
+                    )
+                    selection_widget.pack(side="left", fill="x", expand=True)
 
-                tk.Button(
+                modrinth_button = tk.Button(
                     row,
                     image=self._modrinth_link_photo,
                     command=lambda project=entry.project: self._open_modrinth_project(project),
@@ -786,7 +869,27 @@ class StodoLauncher:
                     cursor="hand2",
                     padx=8,
                     pady=4,
-                ).pack(side="right", padx=(4, 8), pady=2)
+                )
+                modrinth_button.pack(side="right", padx=(4, 8), pady=2)
+                bind_mousewheel(row)
+                bind_mousewheel(selection_widget)
+                bind_mousewheel(modrinth_button)
+
+            if canvas is not None:
+                panel.update_idletasks()
+                content_height = list_frame.winfo_reqheight()
+                row_height = rows[0].winfo_reqheight()
+                canvas.configure(
+                    width=list_frame.winfo_reqwidth(),
+                    height=min(
+                        content_height,
+                        row_height * MOD_DROPDOWN_VISIBLE_ROWS,
+                    ),
+                )
+                canvas.itemconfigure(
+                    list_window,
+                    width=list_frame.winfo_reqwidth(),
+                )
 
     def _open_modrinth_project(self, project):
         url = f"https://modrinth.com/mod/{urllib.parse.quote(project, safe='')}"

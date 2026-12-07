@@ -482,6 +482,7 @@ class StodoLauncher:
         self.update_replacement_scheduled = False
         self.last_backend_status = ""
         self.server_address = load_server_address()
+        self.server_online = None
         self.server_status_label = None
         self.status_file = self._create_status_file()
         try:
@@ -1270,6 +1271,12 @@ class StodoLauncher:
                 bg=COLORS["disabled"], activebackground=COLORS["disabled"],
                 disabledforeground=COLORS["text"], cursor="arrow",
             )
+        elif getattr(self, "server_online", None) is False:
+            self.play_button.configure(
+                state="disabled", text="SERVER OFFLINE",
+                bg=COLORS["disabled"], activebackground=COLORS["disabled"],
+                disabledforeground=COLORS["text"], cursor="arrow",
+            )
         else:
             self.play_button.configure(
                 state="normal", text="▶   SPIELEN",
@@ -1393,7 +1400,6 @@ class StodoLauncher:
             self._set_server_status("Serveradresse nicht verfügbar")
             return
         threading.Thread(target=self._check_server_status, daemon=True).start()
-        self.root.after(30000, self._start_server_status_check)
 
     def _check_server_status(self):
         try:
@@ -1403,15 +1409,21 @@ class StodoLauncher:
 
         if not isinstance(status, dict):
             self.events.put(("server_status", "Server aktuell nicht erreichbar"))
+            self.events.put(("server_availability", None))
             return
 
         if status.get("online") is False:
             self.events.put(("server_status", "Server derzeit offline"))
+            self.events.put(("server_availability", False))
             return
 
+        server_online = status.get("online")
+        if not isinstance(server_online, bool):
+            server_online = None
         players = status.get("players")
         if not isinstance(players, dict):
             self.events.put(("server_status", "Spielerstatus nicht verfügbar"))
+            self.events.put(("server_availability", server_online))
             return
 
         online = players.get("online")
@@ -1438,6 +1450,7 @@ class StodoLauncher:
         else:
             text = "Spielerstatus nicht verfügbar"
         self.events.put(("server_status", text))
+        self.events.put(("server_availability", server_online))
 
     def _set_server_status(self, text):
         if self.server_status_label is not None:
@@ -1497,6 +1510,7 @@ class StodoLauncher:
             self.process is not None or self.launching or self.game_running
             or self.game_status_error or self.update_checking
             or self.pending_update is not None
+            or getattr(self, "server_online", None) is False
         ):
             return
         if self.mod_config_error:
@@ -1656,6 +1670,11 @@ class StodoLauncher:
                     self._set_status("Update wird vorbereitet ...", COLORS["warning"])
             elif kind == "server_status":
                 self._set_server_status(value)
+            elif kind == "server_availability":
+                self.server_online = value
+                self._sync_play_button()
+                delay = 5000 if value is False else 30000
+                self.root.after(delay, self._start_server_status_check)
 
         self._read_backend_status()
         self._refresh_game_state()

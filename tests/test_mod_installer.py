@@ -78,6 +78,97 @@ class LauncherTests(unittest.TestCase):
             ("server_status", "42 Spieler online: Alex"),
         )
 
+    def test_server_offline_status_disables_play_button(self):
+        launcher = object.__new__(gui.StodoLauncher)
+        launcher.server_address = "hypixel.net"
+        launcher.events = queue.Queue()
+        with patch.object(gui, "query_server_status", return_value={"online": False}):
+            launcher._check_server_status()
+
+        self.assertEqual(
+            launcher.events.get_nowait(),
+            ("server_status", "Server derzeit offline"),
+        )
+        self.assertEqual(
+            launcher.events.get_nowait(),
+            ("server_availability", False),
+        )
+
+        launcher.events = queue.Queue()
+        launcher.events.put(("server_availability", False))
+        launcher.root = Mock()
+        launcher._set_server_status = Mock()
+        launcher._sync_play_button = Mock()
+        launcher._read_backend_status = Mock()
+        launcher._refresh_game_state = Mock()
+        launcher._apply_pending_update = Mock()
+        launcher._poll()
+        self.assertFalse(launcher.server_online)
+        launcher._sync_play_button.assert_called_once_with()
+        launcher.root.after.assert_any_call(5000, launcher._start_server_status_check)
+
+        launcher.game_running = False
+        launcher.launching = False
+        launcher.process = None
+        launcher.update_checking = False
+        launcher.pending_update = None
+        launcher.game_status_error = False
+        launcher.fabric_versions = ["fabric-loader-1.21.1"]
+        launcher.server_online = False
+        launcher.play_button = Mock()
+        gui.StodoLauncher._sync_play_button(launcher)
+
+        options = launcher.play_button.configure.call_args.kwargs
+        self.assertEqual(options["state"], "disabled")
+        self.assertEqual(options["text"], "SERVER OFFLINE")
+
+        launcher.server_online = True
+        gui.StodoLauncher._sync_play_button(launcher)
+        self.assertEqual(
+            launcher.play_button.configure.call_args.kwargs["state"],
+            "normal",
+        )
+
+    def test_online_status_updates_player_count_and_checks_every_30_seconds(self):
+        launcher = object.__new__(gui.StodoLauncher)
+        launcher.server_address = "hypixel.net"
+        launcher.events = queue.Queue()
+        launcher.server_status_label = Mock()
+        launcher.root = Mock()
+        launcher._sync_play_button = Mock()
+        launcher._read_backend_status = Mock()
+        launcher._refresh_game_state = Mock()
+        launcher._apply_pending_update = Mock()
+
+        with patch.object(
+            gui, "query_server_status", return_value={
+                "online": True,
+                "players": {"online": 42, "max": 100},
+            },
+        ):
+            launcher._check_server_status()
+
+        launcher._poll()
+
+        self.assertTrue(launcher.server_online)
+        launcher.server_status_label.configure.assert_called_once_with(text="42 / 100")
+        launcher.root.after.assert_any_call(30000, launcher._start_server_status_check)
+
+    def test_launch_is_blocked_when_server_is_offline(self):
+        launcher = object.__new__(gui.StodoLauncher)
+        launcher.process = None
+        launcher.launching = False
+        launcher.game_running = False
+        launcher.game_status_error = False
+        launcher.update_checking = False
+        launcher.pending_update = None
+        launcher.server_online = False
+
+        with patch.object(gui, "launch_command") as launch_command:
+            launcher._launch()
+
+        launch_command.assert_not_called()
+
     def test_frozen_backend_uses_a_separate_pyinstaller_extraction(self):
         status_file = Path("launcher.status")
         with patch.object(gui.sys, "frozen", True, create=True):

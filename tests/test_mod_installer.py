@@ -129,6 +129,33 @@ class LauncherTests(unittest.TestCase):
             "normal",
         )
 
+    def test_play_button_is_disabled_until_server_status_is_online(self):
+        launcher = object.__new__(gui.StodoLauncher)
+        launcher.game_running = False
+        launcher.launching = False
+        launcher.process = None
+        launcher.update_checking = False
+        launcher.pending_update = None
+        launcher.game_status_error = False
+        launcher.fabric_versions = ["fabric-loader-1.21.1"]
+        launcher.server_online = None
+        launcher.play_button = Mock()
+
+        gui.StodoLauncher._sync_play_button(launcher)
+
+        options = launcher.play_button.configure.call_args.kwargs
+        self.assertEqual(options["state"], "disabled")
+        self.assertEqual(options["text"], "SERVER WIRD GEPRÜFT ...")
+        self.assertEqual(options["bg"], gui.COLORS["disabled"])
+
+        launcher.server_online = True
+        gui.StodoLauncher._sync_play_button(launcher)
+
+        self.assertEqual(
+            launcher.play_button.configure.call_args.kwargs["state"],
+            "normal",
+        )
+
     def test_online_status_updates_player_count_and_checks_every_30_seconds(self):
         launcher = object.__new__(gui.StodoLauncher)
         launcher.server_address = "hypixel.net"
@@ -154,7 +181,7 @@ class LauncherTests(unittest.TestCase):
         launcher.server_status_label.configure.assert_called_once_with(text="42 / 100")
         launcher.root.after.assert_any_call(30000, launcher._start_server_status_check)
 
-    def test_launch_is_blocked_when_server_is_offline(self):
+    def test_launch_is_blocked_until_server_is_confirmed_online(self):
         launcher = object.__new__(gui.StodoLauncher)
         launcher.process = None
         launcher.launching = False
@@ -162,10 +189,10 @@ class LauncherTests(unittest.TestCase):
         launcher.game_status_error = False
         launcher.update_checking = False
         launcher.pending_update = None
-        launcher.server_online = False
-
         with patch.object(gui, "launch_command") as launch_command:
-            launcher._launch()
+            for server_online in (None, False):
+                launcher.server_online = server_online
+                launcher._launch()
 
         launch_command.assert_not_called()
 
@@ -397,6 +424,7 @@ class LauncherTests(unittest.TestCase):
         launcher.process = None
         launcher.game_status_error = False
         launcher.fabric_versions = ["fabric-loader-1.21.1"]
+        launcher.server_online = True
         launcher.play_button = Mock()
 
         launcher._sync_play_button()

@@ -1277,6 +1277,12 @@ class StodoLauncher:
                 bg=COLORS["disabled"], activebackground=COLORS["disabled"],
                 disabledforeground=COLORS["text"], cursor="arrow",
             )
+        elif getattr(self, "server_online", None) is not True:
+            self.play_button.configure(
+                state="disabled", text="SERVER WIRD GEPRÜFT ...",
+                bg=COLORS["disabled"], activebackground=COLORS["disabled"],
+                disabledforeground=COLORS["text"], cursor="arrow",
+            )
         else:
             self.play_button.configure(
                 state="normal", text="▶   SPIELEN",
@@ -1510,7 +1516,7 @@ class StodoLauncher:
             self.process is not None or self.launching or self.game_running
             or self.game_status_error or self.update_checking
             or self.pending_update is not None
-            or getattr(self, "server_online", None) is False
+            or getattr(self, "server_online", None) is not True
         ):
             return
         if self.mod_config_error:

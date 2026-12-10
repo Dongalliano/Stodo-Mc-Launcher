@@ -1,0 +1,5 @@
+Pillow
+minecraft-launcher-lib
+pyinstaller
+pywin32-ctypes
+portablemc>=5.0.6,<6

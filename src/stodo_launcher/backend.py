@@ -13,6 +13,7 @@ from typing import TypeGuard
 import minecraft_launcher_lib as mll
 from minecraft_launcher_lib.types import MinecraftOptions
 
+from .fabric_installer import is_fabric_profile_id
 from .mod_installer import install_mods
 from .single_instance import acquire_single_instance as _acquire_named_mutex
 
@@ -403,7 +404,7 @@ def find_newest_fabric(selected_id=None):
     candidates = []
     for v in mll.utils.get_installed_versions(MC_DIR):
         vid = v["id"]
-        if vid.startswith("fabric-loader-"):
+        if is_fabric_profile_id(vid):
             json_file = MC_DIR / "versions" / vid / f"{vid}.json"
             if json_file.exists():
                 candidates.append((json_file.stat().st_mtime, vid))

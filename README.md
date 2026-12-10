@@ -96,3 +96,25 @@ the repository as its working application folder rather than
 `%LOCALAPPDATA%\StodoMcLauncher`. The Node.js files are used under
 `src\js\`, and the authentication cache is created at the repository root as
 `auth-cache\`.
+
+## Recommended Fabric version
+
+The home screen's **INSTALLIEREN** button reads `fabricLoader` from
+`server.json`, formatted as `MinecraftVersion:LoaderVersion`. It installs the
+recommended profile with PortableMC into the Minecraft data directory and
+selects it in the version list. If that exact Fabric profile is already
+installed, the launcher skips installation.
+
+## Project layout
+
+| Path | Purpose |
+| --- | --- |
+| `assets\` | Launcher background and icons |
+| `main.py` | Python entry point |
+| `src\stodo_launcher\` | Launcher Python package |
+| `src\js\` | Node.js sign-in script and npm dependencies |
+| `tests\` | Python unit tests |
+| `server.json` | Server and mod configuration |
+| `requirements.txt` | Python dependencies |
+| `run_build.ps1` | Windows executable build script |
+| `build\` | Packaged launcher output |

@@ -9,14 +9,15 @@ $Root     = $PSScriptRoot
 $BuildDir = Join-Path $Root "build"
 $ExeName  = "StodoMcLauncher"
 $EntryScript = Join-Path $Root "main.py"
+$AssetsDir = Join-Path $Root "assets"
 $SourceDir = Join-Path $Root "src"
 $JsDir    = Join-Path $Root "src\js"
-$BackgroundImage = Join-Path $Root "background.jpg"
-$ModrinthLinkIcon = Join-Path $Root "link.ico"
+$BackgroundImage = Join-Path $AssetsDir "background.jpg"
+$ModrinthLinkIcon = Join-Path $AssetsDir "link.ico"
 $PackageDir = Join-Path $SourceDir "stodo_launcher"
 $ZipPath  = Join-Path $Root "$ExeName.zip"
-$IconPng  = Join-Path $Root "launcher_icon.png"
-$IconIcoSrc = Join-Path $Root "launcher_icon.ico"   # optional: a ready-made .ico is used as it is
+$IconPng  = Join-Path $AssetsDir "launcher_icon.png"
+$IconIcoSrc = Join-Path $AssetsDir "launcher_icon.ico"   # optional: a ready-made .ico is used as it is
 
 # PyInstaller's temporary files go to a temp folder, so "build" only ever contains finished files
 $WorkDir  = Join-Path ([System.IO.Path]::GetTempPath()) ("stodo-build-" + [guid]::NewGuid().ToString("N"))
@@ -35,6 +36,7 @@ $required = @(
     $EntryScript,
     (Join-Path $PackageDir "__init__.py"),
     (Join-Path $PackageDir "backend.py"),
+    (Join-Path $PackageDir "fabric_installer.py"),
     (Join-Path $PackageDir "gui.py"),
     (Join-Path $PackageDir "shortcuts.py"),
     (Join-Path $PackageDir "mod_installer.py"),
@@ -55,7 +57,7 @@ if (Get-Process -Name $ExeName -ErrorAction SilentlyContinue) {
 
 # ---- Dependencies ----
 Write-Host "Installing build dependencies..."
-Run-Py -m pip install --quiet --upgrade pyinstaller minecraft-launcher-lib pillow pywin32-ctypes
+Run-Py -m pip install --quiet --upgrade pyinstaller minecraft-launcher-lib pillow pywin32-ctypes 'portablemc>=5.0.6,<6'
 
 # ---- Start with an empty build folder ----
 New-Item -ItemType Directory -Force -Path $BuildDir | Out-Null
@@ -65,7 +67,7 @@ Remove-Item -Force $ZipPath -ErrorAction SilentlyContinue
 try {
     New-Item -ItemType Directory -Force -Path $WorkDir | Out-Null
 
-    # ---- Icon: launcher_icon.png (or launcher_icon.ico) in the project folder ----
+    # ---- Icon: launcher_icon.png (or launcher_icon.ico) in the assets folder ----
     $Icon = $null
     if (Test-Path $IconIcoSrc) {
         $Icon = $IconIcoSrc
@@ -109,17 +111,18 @@ canvas.save(dst, format="ICO", sizes=[(256, 256), (128, 128), (64, 64), (48, 48)
         "--add-data", "$(Join-Path $JsDir 'login.js');src/js",
         "--add-data", "$(Join-Path $JsDir 'package.json');src/js",
         "--add-data", "$(Join-Path $JsDir 'package-lock.json');src/js",
-        "--add-data", "$BackgroundImage;.",
-        "--add-data", "$ModrinthLinkIcon;.",
+        "--add-data", "$BackgroundImage;assets",
+        "--add-data", "$ModrinthLinkIcon;assets",
         "--hidden-import", "stodo_launcher.backend",
         "--hidden-import", "stodo_launcher.mod_installer",
-        "--collect-all", "minecraft_launcher_lib"
+        "--collect-all", "minecraft_launcher_lib",
+        "--collect-all", "portablemc"
     )
     if ($Icon) {
-        $commonPyArgs += @("--icon", $Icon, "--add-data", "$Icon;.")
+        $commonPyArgs += @("--icon", $Icon, "--add-data", "$Icon;assets")
     }
     if (Test-Path $IconPng) {
-        $commonPyArgs += @("--add-data", "$IconPng;.")
+        $commonPyArgs += @("--add-data", "$IconPng;assets")
     }
 
     # ---- Build single-file GUI launcher ----

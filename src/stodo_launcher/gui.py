@@ -16,8 +16,15 @@ from tkinter import messagebox, ttk
 
 from PIL import Image, ImageDraw, ImageEnhance, ImageOps, ImageTk
 import minecraft_launcher_lib as mll
+from portablemc import base as portablemc_base
+from portablemc import fabric as portablemc_fabric
 
 from . import mod_installer, shortcuts, updater
+from .fabric_installer import (
+    install_recommended_fabric,
+    is_fabric_profile_id,
+    parse_recommended_fabric_version,
+)
 
 
 ROOT_DIR = (
@@ -59,7 +66,7 @@ def get_installed_fabric_versions(game_dir=None):
     versions = []
     for version in mll.utils.get_installed_versions(game_dir):
         version_id = version["id"]
-        if not version_id.startswith("fabric-loader-"):
+        if not is_fabric_profile_id(version_id):
             continue
         version_json = game_dir / "versions" / version_id / (version_id + ".json")
         if version_json.exists():
@@ -67,13 +74,13 @@ def get_installed_fabric_versions(game_dir=None):
     return [version for _, version in sorted(versions, reverse=True)]
 
 
-def load_server_mod_entries():
+def _load_server_config(local_error, remote_error):
     local_config = ROOT_DIR / "server.json"
     if not getattr(sys, "frozen", False) and local_config.is_file():
         try:
-            config = json.loads(local_config.read_text(encoding="utf-8"))
+            return json.loads(local_config.read_text(encoding="utf-8"))
         except (OSError, ValueError) as error:
-            raise RuntimeError("Die lokale Server-Modliste konnte nicht geladen werden.") from error
+            raise RuntimeError(local_error) from error
     else:
         request = urllib.request.Request(
             updater.SERVER_JSON_URL,
@@ -81,9 +88,16 @@ def load_server_mod_entries():
         )
         try:
             with urllib.request.urlopen(request, timeout=10) as response:
-                config = json.load(response)
+                return json.load(response)
         except (OSError, TimeoutError, ValueError) as error:
-            raise RuntimeError("Die Server-Modliste konnte nicht geladen werden.") from error
+            raise RuntimeError(remote_error) from error
+
+
+def load_server_mod_entries():
+    config = _load_server_config(
+        "Die lokale Server-Modliste konnte nicht geladen werden.",
+        "Die Server-Modliste konnte nicht geladen werden.",
+    )
 
     if not isinstance(config, dict) or not isinstance(config.get("mods"), list):
         raise ValueError("Die Serverkonfiguration enthält keine gültige Mod-Liste.")
@@ -97,25 +111,51 @@ def mod_display_name(entry):
 
 
 def load_server_address():
-    local_config = ROOT_DIR / "server.json"
-    if not getattr(sys, "frozen", False) and local_config.is_file():
-        try:
-            config = json.loads(local_config.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return None
-    else:
-        request = urllib.request.Request(
-            updater.SERVER_JSON_URL,
-            headers={"User-Agent": "StodoMcLauncher"},
+    try:
+        config = _load_server_config(
+            "Die lokale Serverkonfiguration konnte nicht geladen werden.",
+            "Die Serverkonfiguration konnte nicht geladen werden.",
         )
-        try:
-            with urllib.request.urlopen(request, timeout=10) as response:
-                config = json.load(response)
-        except (OSError, TimeoutError, ValueError):
-            return None
+    except RuntimeError:
+        return None
 
     address = config.get("ip") if isinstance(config, dict) else None
     return address if isinstance(address, str) and address.strip() else None
+
+
+def load_recommended_fabric_version():
+    config = _load_server_config(
+        "Die lokale Serverkonfiguration konnte nicht geladen werden.",
+        "Die Serverkonfiguration konnte nicht geladen werden.",
+    )
+    if not isinstance(config, dict):
+        raise ValueError("Die Serverkonfiguration enthält keine gültige Fabric-Version.")
+    return parse_recommended_fabric_version(config.get("fabricLoader"))
+
+
+class FabricInstallProgressHandler(portablemc_fabric.Handler):
+    def __init__(self, events):
+        self.events = events
+        self.last_progress = None
+
+    def loaded_hierarchy(self, hierarchy):
+        self.events.put((
+            "fabric_install_progress",
+            f"Minecraft- und Fabric-Metadaten für {len(hierarchy)} Versionen werden geladen ...",
+        ))
+
+    def download_progress(self, count, total_count, size, total_size):
+        if total_size > 0:
+            percent = min(100, size * 100 // total_size)
+            status = f"Fabric wird installiert ... {percent}%"
+        elif total_count > 0:
+            percent = min(100, count * 100 // total_count)
+            status = f"Fabric wird installiert ... {percent}%"
+        else:
+            status = "Fabric wird installiert ..."
+        if status != self.last_progress:
+            self.last_progress = status
+            self.events.put(("fabric_install_progress", status))
 
 
 def query_server_status(address):
@@ -465,12 +505,12 @@ class StodoLauncher:
     def __init__(self, root, current_version):
         self.root = root
         self.current_version = current_version
-        with Image.open(ROOT_DIR / "background.jpg") as background:
+        with Image.open(ROOT_DIR / "assets" / "background.jpg") as background:
             self._background_image = ImageEnhance.Brightness(
                 background.convert("RGB"),
             ).enhance(0.78)
         self._background_photo = None
-        with Image.open(ROOT_DIR / "link.ico") as link_icon:
+        with Image.open(ROOT_DIR / "assets" / "link.ico") as link_icon:
             link_image = link_icon.convert("RGBA")
             link_image.thumbnail((18, 18), Image.Resampling.LANCZOS)
             self._modrinth_link_photo = ImageTk.PhotoImage(link_image, master=self.root)
@@ -500,6 +540,8 @@ class StodoLauncher:
             self.mod_preferences_error = str(error)
         self._initialize_mod_group_vars()
         self.game_status_error = False
+        self.fabric_installing = False
+        self.recommended_fabric_installed = False
         try:
             self.game_running = _minecraft_is_running()
         except OSError:
@@ -605,7 +647,7 @@ class StodoLauncher:
         self.root.option_add("*TCombobox*Listbox.selectBackground", COLORS["accent"])
         self.root.option_add("*TCombobox*Listbox.selectForeground", COLORS["text"])
         self.root.option_add("*TCombobox*Listbox.font", ("Segoe UI", 10))
-        icon = ROOT_DIR / "launcher_icon.ico"
+        icon = ROOT_DIR / "assets" / "launcher_icon.ico"
         if icon.exists():
             try:
                 self.root.iconbitmap(str(icon))
@@ -628,27 +670,17 @@ class StodoLauncher:
         header = tk.Frame(self.content, bg=COLORS["background"], height=76)
         header.grid(row=0, column=0, sticky="ew")
         header.grid_propagate(False)
-        RoundedButton(
-            header,
-            text="Stockelsdorf",
-            fg="#161616",
-            bg="#f4c21b",
-            hover="#f4c21b",
-            height=40,
-            font=("Segoe UI", 10, "bold"),
-            padx=12,
-            outline="#f4c21b",
-            radius=12,
-        ).pack(side="left", padx=(28, 24), pady=18)
-        tk.Frame(header, bg=COLORS["line"], width=1, height=26).pack(
-            side="left", padx=(0, 18),
-        )
         tk.Label(
-            header, text="MINECRAFT: JAVA EDITION", fg=COLORS["muted"],
+            header, text="STODO LAUNCHER BY DONGI", fg=COLORS["muted"],
             bg=COLORS["background"], font=("Segoe UI", 9, "bold"),
-        ).pack(side="left")
+        ).pack(side="left", padx=(28, 0))
         self._make_mod_dropdown(header)
-        tk.Frame(header, bg=COLORS["line"], height=1).pack(side="bottom", fill="x")
+        tk.Frame(header, bg=COLORS["line"], height=1).place(
+            relx=0,
+            rely=1,
+            relwidth=1,
+            anchor="sw",
+        )
 
     def _make_mod_dropdown(self, header):
         self.mods_popup = None
@@ -1082,10 +1114,18 @@ class StodoLauncher:
         ).pack(anchor="w", pady=(5, 0))
         picker = tk.Frame(self.controls_content, bg=COLORS["panel"])
         picker.pack(side="left", fill="y", pady=17)
+        picker_heading = tk.Frame(picker, bg=COLORS["panel"])
+        picker_heading.pack(fill="x", pady=(0, 5))
         tk.Label(
-            picker, text="FABRIC VERSION", fg=COLORS["muted"],
+            picker_heading, text="FABRIC VERSION", fg=COLORS["muted"],
             bg=COLORS["panel"], font=("Segoe UI", 8, "bold"),
-        ).pack(anchor="w", pady=(0, 5))
+        ).pack(side="left")
+        self.install_recommended_button = self._button(
+            picker_heading, "EMPFEHLUNG INSTALLIEREN", self._install_recommended_fabric,
+            bg=COLORS["panel_light"], hover=COLORS["line"], height=23, width=28,
+            padx=8, font=("Segoe UI", 8, "bold"),
+        )
+        self.install_recommended_button.pack(side="right")
         self.fabric_picker = ttk.Combobox(
             picker, textvariable=self.fabric_version, state="readonly",
             values=self.fabric_versions or ("Keine Fabric-Version gefunden",),
@@ -1101,11 +1141,12 @@ class StodoLauncher:
         else:
             self.fabric_version.set("Keine Fabric-Version gefunden")
             self.fabric_picker.configure(state="disabled")
-        self._button(
+        self.fabric_refresh_button = self._button(
             picker, "↻", self._refresh_fabric_versions,
             bg=COLORS["panel_light"], hover=COLORS["line"], width=3,
             height=39, padx=8, font=("Segoe UI", 11, "bold"),
-        ).pack(side="left", padx=(8, 0), fill="y")
+        )
+        self.fabric_refresh_button.pack(side="left", padx=(8, 0), fill="y")
         self.play_button = self._button(
             self.controls_content,
             "▶   SPIELEN",
@@ -1233,6 +1274,25 @@ class StodoLauncher:
         self.status_dot.create_oval(2, 2, 10, 10, fill=color, outline="")
 
     def _sync_play_button(self):
+        can_install_fabric = (
+            not getattr(self, "fabric_installing", False)
+            and not getattr(self, "recommended_fabric_installed", False)
+            and not self.game_running
+            and not self.game_status_error
+            and not self.launching
+            and self.process is None
+            and not self.update_checking
+            and self.pending_update is None
+        )
+        if hasattr(self, "install_recommended_button"):
+            self.install_recommended_button.configure(
+                state="normal" if can_install_fabric else "disabled",
+            )
+        if hasattr(self, "fabric_refresh_button"):
+            self.fabric_refresh_button.configure(
+                state="disabled" if getattr(self, "fabric_installing", False) else "normal",
+            )
+
         if hasattr(self, "uninstall_button"):
             can_uninstall = (
                 os.name == "nt"
@@ -1241,6 +1301,7 @@ class StodoLauncher:
                 and not self.game_status_error
                 and not self.launching
                 and self.process is None
+                and not getattr(self, "fabric_installing", False)
             )
             self.uninstall_button.configure(
                 state="normal" if can_uninstall else "disabled",
@@ -1256,6 +1317,12 @@ class StodoLauncher:
         elif self.launching or self.process is not None:
             self.play_button.configure(
                 state="disabled", text="WIRD GESTARTET ...",
+                bg=COLORS["disabled"], activebackground=COLORS["disabled"],
+                disabledforeground=COLORS["text"], cursor="arrow",
+            )
+        elif getattr(self, "fabric_installing", False):
+            self.play_button.configure(
+                state="disabled", text="FABRIC WIRD INSTALLIERT ...",
                 bg=COLORS["disabled"], activebackground=COLORS["disabled"],
                 disabledforeground=COLORS["text"], cursor="arrow",
             )
@@ -1369,6 +1436,13 @@ class StodoLauncher:
             messagebox.showwarning(
                 "Deinstallation nicht möglich",
                 "Bitte warte, bis der Launcher Minecraft gestartet hat, und versuche es dann erneut.",
+                parent=self.root,
+            )
+            return False
+        if getattr(self, "fabric_installing", False):
+            messagebox.showwarning(
+                "Deinstallation nicht möglich",
+                "Warte, bis die Fabric-Installation abgeschlossen ist.",
                 parent=self.root,
             )
             return False
@@ -1514,6 +1588,7 @@ class StodoLauncher:
     def _launch(self):
         if (
             self.process is not None or self.launching or self.game_running
+            or getattr(self, "fabric_installing", False)
             or self.game_status_error or self.update_checking
             or self.pending_update is not None
             or getattr(self, "server_online", None) is not True
@@ -1558,6 +1633,62 @@ class StodoLauncher:
         self.fabric_picker.configure(state="disabled")
         self._set_status("Launcher wird vorbereitet ...", COLORS["warning"])
         threading.Thread(target=self._run_launcher, args=(command,), daemon=True).start()
+
+    def _install_recommended_fabric(self):
+        if (
+            getattr(self, "fabric_installing", False)
+            or getattr(self, "recommended_fabric_installed", False)
+            or self.game_running or self.launching or self.process is not None
+            or self.update_checking or self.pending_update is not None
+        ):
+            return
+
+        self.fabric_installing = True
+        self.install_recommended_button.configure(
+            state="disabled", text="PRÜFE ...",
+        )
+        self.fabric_picker.configure(state="disabled")
+        self._sync_play_button()
+        self._set_status("Prüfe empfohlene Fabric-Version ...", COLORS["warning"])
+        try:
+            threading.Thread(
+                target=self._run_fabric_installation,
+                name="fabric-installer",
+                daemon=True,
+            ).start()
+        except RuntimeError as error:
+            self.events.put(("fabric_install_error", str(error)))
+
+    def _run_fabric_installation(self):
+        try:
+            minecraft_version, loader_version = load_recommended_fabric_version()
+            profile_id, installed = install_recommended_fabric(
+                minecraft_directory(),
+                minecraft_version,
+                loader_version,
+                FabricInstallProgressHandler(self.events),
+            )
+        except (
+            OSError,
+            RuntimeError,
+            ValueError,
+            portablemc_base.Error,
+        ) as error:
+            self.events.put(("fabric_install_error", str(error)))
+            return
+
+        self.events.put((
+            "fabric_install_complete",
+            (profile_id, installed),
+        ))
+
+    def _restore_fabric_install_controls(self):
+        self.fabric_installing = False
+        self.install_recommended_button.configure(text="EMPFEHLUNG INSTALLIEREN")
+        self.fabric_picker.configure(
+            state="readonly" if self.fabric_versions else "disabled",
+        )
+        self._sync_play_button()
 
     def _refresh_fabric_versions(self):
         selected = self.fabric_version.get()
@@ -1674,6 +1805,47 @@ class StodoLauncher:
                     )
                 else:
                     self._set_status("Update wird vorbereitet ...", COLORS["warning"])
+            elif kind == "fabric_install_progress":
+                self._set_status(value, COLORS["warning"])
+            elif kind == "fabric_install_error":
+                self._restore_fabric_install_controls()
+                self._set_status(
+                    "Fabric-Installation fehlgeschlagen.",
+                    COLORS["danger"],
+                )
+                messagebox.showerror(
+                    "Fabric-Installation fehlgeschlagen",
+                    value,
+                    parent=self.root,
+                )
+            elif kind == "fabric_install_complete":
+                profile_id, installed = value
+                self.recommended_fabric_installed = installed
+                self._restore_fabric_install_controls()
+                if installed:
+                    self._refresh_fabric_versions()
+                    if profile_id in self.fabric_versions:
+                        self.fabric_version.set(profile_id)
+                        self.fabric_picker.current(
+                            self.fabric_versions.index(profile_id),
+                        )
+                        self.install_recommended_button.configure(
+                            state="disabled", text="INSTALLIERT",
+                        )
+                        self._set_status(
+                            "Empfohlene Fabric-Version wurde installiert."
+                        )
+                    else:
+                        self.recommended_fabric_installed = False
+                        self._sync_play_button()
+                        self._set_status(
+                            "Fabric wurde installiert, konnte aber nicht ausgewählt werden.",
+                            COLORS["danger"],
+                        )
+                else:
+                    self._set_status(
+                        "Empfohlene Fabric-Version ist bereits installiert."
+                    )
             elif kind == "server_status":
                 self._set_server_status(value)
             elif kind == "server_availability":

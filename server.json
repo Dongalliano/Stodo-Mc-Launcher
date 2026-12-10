@@ -1,5 +1,6 @@
 {
     "version": "1.0.4",
+    "fabricLoader": "26.3:0.20.1",
     "ip": "hypixel.net",
     "mods": [
         "X https://modrinth.com/mod/xaeros-minimap",
